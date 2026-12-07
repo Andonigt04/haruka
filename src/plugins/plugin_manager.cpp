@@ -88,7 +88,7 @@ int PluginManager::scan(const std::vector<std::string>& dirs) {
             // Mismo nombre en dos directorios: gana el primero (es el de más prioridad). Cargar los
             // dos chocaría en los ids de panel y, peor, en los símbolos del propio plugin.
             if (same->path != path)
-                std::cout << "[Plugins] " << path << " ignorado: ya cargado desde " << same->path << std::endl;
+                std::cout << "[Plugins] " << path << " ignored: already loaded from " << same->path << std::endl;
             continue;
         }
         list.push_back(Plugin{name, path});
@@ -103,7 +103,7 @@ bool PluginManager::load(const std::string& path, Plugin& p) {
     void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!h) {
         const char* e = dlerror();
-        p.error = e ? e : "dlopen fallo";
+        p.error = e ? e : "dlopen failed";
         std::cerr << "[Plugins] " << p.name << ": " << p.error << std::endl;
         return false;
     }
@@ -112,12 +112,12 @@ bool PluginManager::load(const std::string& path, Plugin& p) {
     auto init = reinterpret_cast<HarukaEditorPluginInitFn>(dlsym(h, HARUKA_EDITOR_PLUGIN_INIT_SYMBOL));
     if (!api && init) {
         // Tiene init pero no la versión: casi siempre un `const int` sin enlace externo.
-        p.error = "falta " HARUKA_EDITOR_PLUGIN_API_SYMBOL " (usa HARUKA_EDITOR_PLUGIN_DECLARE_API())";
+        p.error = "missing " HARUKA_EDITOR_PLUGIN_API_SYMBOL " (usa HARUKA_EDITOR_PLUGIN_DECLARE_API())";
     } else if (!api || !init) {
-        p.error = std::string("no es un plugin del editor (falta ") +
+        p.error = std::string("not an editor plugin (missing ") +
                   (!api ? HARUKA_EDITOR_PLUGIN_API_SYMBOL : HARUKA_EDITOR_PLUGIN_INIT_SYMBOL) + ")";
     } else if (*api != HARUKA_EDITOR_PLUGIN_API_VERSION) {
-        p.error = "contrato v" + std::to_string(*api) + ", el editor es v" +
+        p.error = "contract v" + std::to_string(*api) + ", the editor is v" +
                   std::to_string(HARUKA_EDITOR_PLUGIN_API_VERSION);
     }
     if (!p.error.empty()) {
@@ -139,14 +139,14 @@ bool PluginManager::load(const std::string& path, Plugin& p) {
     try {
         ok = init(&host);
     } catch (const std::exception& e) {
-        p.error = std::string("init lanzo: ") + e.what();
+        p.error = std::string("init threw: ") + e.what();
     } catch (...) {
-        p.error = "init lanzo una excepcion";
+        p.error = "init threw an exception";
     }
     loading = nullptr;
 
     if (!ok) {
-        if (p.error.empty()) p.error = "init devolvio 0 (¿version de ImGui distinta?)";
+        if (p.error.empty()) p.error = "init returned 0 (different ImGui version?)";
         std::cerr << "[Plugins] " << p.name << ": " << p.error << std::endl;
         registry.removeOwner(p.name);
         p.panels = 0;
@@ -154,7 +154,7 @@ bool PluginManager::load(const std::string& path, Plugin& p) {
         dlclose(h);
         return false;
     }
-    std::cout << "[Plugins] cargado " << p.name << " (" << p.panels << " panel"
+    std::cout << "[Plugins] loaded " << p.name << " (" << p.panels << " panel"
               << (p.panels == 1 ? "" : "es") << ") desde " << p.path << std::endl;
     return true;
 }
@@ -163,15 +163,15 @@ int PluginManager::hostRegisterPanel(void* self, const HarukaPanelDesc* d) {
     auto* pm = static_cast<PluginManager*>(self);
     Plugin* owner = pm->loading;
     if (!owner) {
-        std::cerr << "[Plugins] registerPanel fuera de init: rechazado" << std::endl;
+        std::cerr << "[Plugins] registerPanel outside init: rejected" << std::endl;
         return 0;
     }
     if (!d || !d->id || !*d->id || !d->draw) {
-        std::cerr << "[Plugins] " << owner->name << ": panel sin id o sin draw" << std::endl;
+        std::cerr << "[Plugins] " << owner->name << ": panel without id or draw" << std::endl;
         return 0;
     }
     if (pm->registry.find(d->id)) {
-        std::cerr << "[Plugins] " << owner->name << ": el id '" << d->id << "' ya existe" << std::endl;
+        std::cerr << "[Plugins] " << owner->name << ": id '" << d->id << "' already exists" << std::endl;
         return 0;
     }
 
@@ -218,10 +218,10 @@ bool PluginManager::unload(const std::string& name) {
     if (it->loaded()) {
         registry.removeOwner(it->name);   // primero: sus std::function apuntan a su código
         if (auto sd = reinterpret_cast<HarukaEditorPluginShutdownFn>(dlsym(it->handle, HARUKA_EDITOR_PLUGIN_SHUTDOWN_SYMBOL))) {
-            try { sd(); } catch (...) { std::cerr << "[Plugins] " << name << ": shutdown lanzo" << std::endl; }
+            try { sd(); } catch (...) { std::cerr << "[Plugins] " << name << ": shutdown threw" << std::endl; }
         }
         dlclose(it->handle);
-        std::cout << "[Plugins] descargado " << name << std::endl;
+        std::cout << "[Plugins] unloaded " << name << std::endl;
     }
     list.erase(it);
     return true;
@@ -244,15 +244,15 @@ void PluginManager::processPending() {
 void PluginManager::drawPanel() {
     if (!ImGui::Begin("Plugins")) { ImGui::End(); return; }
 
-    if (ImGui::Button("Buscar plugins nuevos")) requestRescan();
+    if (ImGui::Button("Scan for new plugins")) requestRescan();
     ImGui::SameLine();
-    ImGui::TextDisabled("contrato v%d · ImGui %s", HARUKA_EDITOR_PLUGIN_API_VERSION, IMGUI_VERSION);
+    ImGui::TextDisabled("contract v%d · ImGui %s", HARUKA_EDITOR_PLUGIN_API_VERSION, IMGUI_VERSION);
 
-    if (list.empty()) ImGui::TextDisabled("Ningun plugin encontrado.");
+    if (list.empty()) ImGui::TextDisabled("No plugins found.");
     if (!list.empty() && ImGui::BeginTable("##plugins", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable)) {
         ImGui::TableSetupColumn("Plugin");
         ImGui::TableSetupColumn("Estado");
-        ImGui::TableSetupColumn("Paneles", ImGuiTableColumnFlags_WidthFixed);
+        ImGui::TableSetupColumn("Panels", ImGuiTableColumnFlags_WidthFixed);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed);
         ImGui::TableHeadersRow();
         for (const auto& p : list) {
@@ -262,22 +262,22 @@ void PluginManager::drawPanel() {
             ImGui::TextUnformatted(p.name.c_str());
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", p.path.c_str());
             ImGui::TableNextColumn();
-            if (p.loaded()) ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "cargado");
+            if (p.loaded()) ImGui::TextColored(ImVec4(0.5f, 0.9f, 0.5f, 1), "loaded");
             else            ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.4f, 1), "%s", p.error.c_str());
             ImGui::TableNextColumn();
             ImGui::Text("%d", p.panels);
             ImGui::TableNextColumn();
-            if (p.loaded() && ImGui::SmallButton("Descargar")) requestUnload(p.name);
+            if (p.loaded() && ImGui::SmallButton("Unload")) requestUnload(p.name);
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
 
-    if (ImGui::TreeNode("Directorios")) {
+    if (ImGui::TreeNode("Directories")) {
         for (const auto& d : searchDirs) {
             std::error_code ec;
             const bool exists = fs::is_directory(d, ec);
-            ImGui::BulletText("%s%s", d.c_str(), exists ? "" : "  (no existe)");
+            ImGui::BulletText("%s%s", d.c_str(), exists ? "" : "  (does not exist)");
         }
         ImGui::TreePop();
     }

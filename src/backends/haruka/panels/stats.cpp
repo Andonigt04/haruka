@@ -85,22 +85,22 @@ void StatsPanel::onImGuiRender() {
     ImGui::BulletText("Draw Calls Total: %d", totalDrawCalls);
 
     ImGui::Separator();
-    ImGui::Text("Terreno (planeta):");
-    ImGui::BulletText("Base: %d vértices · %d triángulos", baseVertexCount, baseTriangleCount);
-    ImGui::BulletText("Clipmap: %d vértices · %d triángulos", clipVertexCount, clipTriangleCount);
+    ImGui::Text("Terrain (planet):");
+    ImGui::BulletText("Base: %d vertices · %d triangles", baseVertexCount, baseTriangleCount);
+    ImGui::BulletText("Clipmap: %d vertices · %d triangles", clipVertexCount, clipTriangleCount);
     ImGui::BulletText("Draws (base + clipmap): %d", terrainDrawCalls);
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("El terreno es malla fija + clipmap (no hay streaming por chunks).");
+        ImGui::SetTooltip("The terrain is a fixed mesh + clipmap (no chunk streaming).");
     
     ImGui::Separator();
     
     // Perfilado CPU por etapa (árbol del Profiler del último frame del hilo de render).
-    ImGui::Text("Perfilado (CPU):");
+    ImGui::Text("Profiling (CPU):");
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Tiempo CPU (inclusivo) de cada etapa del frame. Los % son del total de "
-                          "renderFrameContent; rojo >30%%, naranja >15%%, amarillo >5%%.");
+        ImGui::SetTooltip("Inclusive CPU time of each frame stage. Percentages are of the total "
+                          "renderFrameContent; red >30%%, orange >15%%, yellow >5%%.");
     if (profilerNodes.empty()) {
-        ImGui::TextDisabled("(sin datos — corre un frame para llenar el árbol)");
+        ImGui::TextDisabled("(no data - run a frame to fill the tree)");
     } else {
         // Total de referencia: renderFrameContent si está (inclusivo = cubre todo el contenido),
         // si no la mayor etapa de tope-nivel.
@@ -120,11 +120,11 @@ void StatsPanel::onImGuiRender() {
     
     // Performance hints
     if (fps < 30.0f) {
-        ImGui::TextColored(ImVec4(1, 0, 0, 1), "⚠ Low FPS detected");
+        ImGui::TextColored(ImVec4(1, 0, 0, 1), "(!) Low FPS detected");
     } else if (fps < 60.0f) {
-        ImGui::TextColored(ImVec4(1, 0.8f, 0, 1), "⚠ FPS below 60");
+        ImGui::TextColored(ImVec4(1, 0.8f, 0, 1), "(!) FPS below 60");
     } else {
-        ImGui::TextColored(ImVec4(0, 1, 0, 1), "✓ Good performance");
+        ImGui::TextColored(ImVec4(0, 1, 0, 1), "OK Good performance");
     }
     
     ImGui::End();

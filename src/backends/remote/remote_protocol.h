@@ -91,22 +91,22 @@ inline bool send(int fd, nlohmann::json j, const std::vector<uint8_t>* binary = 
 /// false = conexión cerrada o mensaje inválido (en ambos casos el canal ya no sirve).
 inline bool receive(int fd, Message& out, std::string* error = nullptr) {
     uint8_t hdr[4];
-    if (!readAll(fd, hdr, 4)) { if (error) *error = "conexion cerrada"; return false; }
+    if (!readAll(fd, hdr, 4)) { if (error) *error = "connection closed"; return false; }
     const uint32_t len = uint32_t(hdr[0]) | uint32_t(hdr[1]) << 8 | uint32_t(hdr[2]) << 16 | uint32_t(hdr[3]) << 24;
-    if (len == 0 || len > kMaxJsonBytes) { if (error) *error = "longitud de mensaje invalida: " + std::to_string(len); return false; }
+    if (len == 0 || len > kMaxJsonBytes) { if (error) *error = "invalid message length: " + std::to_string(len); return false; }
     std::string body(len, '\0');
-    if (!readAll(fd, body.data(), len)) { if (error) *error = "conexion cerrada a mitad de mensaje"; return false; }
+    if (!readAll(fd, body.data(), len)) { if (error) *error = "connection closed mid-message"; return false; }
     out.json = nlohmann::json::parse(body, nullptr, false);
-    if (out.json.is_discarded() || !out.json.is_object()) { if (error) *error = "JSON invalido"; return false; }
+    if (out.json.is_discarded() || !out.json.is_object()) { if (error) *error = "invalid JSON"; return false; }
     out.binary.clear();
     if (auto it = out.json.find("binary"); it != out.json.end()) {
         if (!it->is_number_unsigned() || it->get<uint64_t>() > kMaxBinaryBytes) {
-            if (error) *error = "binario invalido";
+            if (error) *error = "invalid binary";
             return false;
         }
         out.binary.resize(it->get<size_t>());
         if (!out.binary.empty() && !readAll(fd, out.binary.data(), out.binary.size())) {
-            if (error) *error = "conexion cerrada a mitad del binario";
+            if (error) *error = "connection closed mid-binary";
             return false;
         }
     }

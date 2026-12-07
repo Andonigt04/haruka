@@ -79,9 +79,9 @@ bool RemoteClient::launch(const std::string& engineExe, std::string& err, int ti
         int status = 0;
         if (::waitpid(child, &status, WNOHANG) == child) {
             child = -1;
-            err = "el motor termino al arrancar (" +
-                  (WIFEXITED(status) ? "codigo " + std::to_string(WEXITSTATUS(status)) : std::string("señal")) +
-                  (WIFEXITED(status) && WEXITSTATUS(status) == 127 ? ": no se pudo ejecutar " + engineExe : "") + ")";
+            err = "the engine exited on startup (" +
+                  (WIFEXITED(status) ? "code " + std::to_string(WEXITSTATUS(status)) : std::string("signal")) +
+                  (WIFEXITED(status) && WEXITSTATUS(status) == 127 ? ": could not run " + engineExe : "") + ")";
             return false;
         }
         fd = connectUnix(sock);
@@ -89,7 +89,7 @@ bool RemoteClient::launch(const std::string& engineExe, std::string& err, int ti
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (fd < 0) {
-        err = "el motor no abrio " + sock + " en " + std::to_string(timeoutMs) + " ms";
+        err = "the engine did not open " + sock + " within " + std::to_string(timeoutMs) + " ms";
         disconnect();
         return false;
     }
@@ -102,7 +102,7 @@ bool RemoteClient::launch(const std::string& engineExe, std::string& err, int ti
 bool RemoteClient::connectTo(const std::string& socketPath, std::string& err, int timeoutMs) {
     disconnect();
     fd = connectUnix(socketPath);
-    if (fd < 0) { err = "no se pudo conectar a " + socketPath + ": " + std::strerror(errno); return false; }
+    if (fd < 0) { err = "could not connect to " + socketPath + ": " + std::strerror(errno); return false; }
     alive = true;
     reader = std::thread(&RemoteClient::readerLoop, this);
     if (!handshake(err, timeoutMs)) { disconnect(); return false; }
@@ -111,9 +111,9 @@ bool RemoteClient::connectTo(const std::string& socketPath, std::string& err, in
 
 bool RemoteClient::handshake(std::string& err, int timeoutMs) {
     auto hello = call({{"type", "hello"}, {"proto", remote::kProtocolVersion}}, timeoutMs);
-    if (!hello) { err = "el motor no contesto al saludo: " + lastError(); return false; }
+    if (!hello) { err = "the engine did not answer the handshake: " + lastError(); return false; }
     if ((*hello).value("proto", 0) != remote::kProtocolVersion) {
-        err = "protocolo del motor v" + std::to_string((*hello).value("proto", 0)) + ", el editor habla v" +
+        err = "engine protocol v" + std::to_string((*hello).value("proto", 0)) + ", the editor speaks v" +
               std::to_string(remote::kProtocolVersion);
         return false;
     }
@@ -122,7 +122,7 @@ bool RemoteClient::handshake(std::string& err, int timeoutMs) {
         engine = (*hello).value("engine", "?") + " " + (*hello).value("version", "");
     }
     auto scene = call({{"type", "get_scene"}}, timeoutMs);   // el lector la aplica al llegar
-    if (!scene) { err = "el motor no mando su escena"; return false; }
+    if (!scene) { err = "the engine did not send its scene"; return false; }
     return true;
 }
 
@@ -168,7 +168,7 @@ void RemoteClient::post(json request) {
     if (!alive) return;
     request["id"] = nextRequestId();
     std::lock_guard<std::mutex> lk(writeMutex);
-    if (!remote::send(fd, request)) fail("no se pudo escribir al motor");
+    if (!remote::send(fd, request)) fail("could not write to the engine");
 }
 
 std::optional<json> RemoteClient::call(json request, int timeoutMs) {
@@ -181,14 +181,14 @@ std::optional<json> RemoteClient::call(json request, int timeoutMs) {
     }
     {
         std::lock_guard<std::mutex> lk(writeMutex);
-        if (!remote::send(fd, request)) fail("no se pudo escribir al motor");
+        if (!remote::send(fd, request)) fail("could not write to the engine");
     }
     std::unique_lock<std::mutex> lk(m);
     cv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [&] { return replies.count(id) || !alive; });
     waiting.erase(id);
     auto it = replies.find(id);
     if (it == replies.end()) {
-        if (alive && error.empty()) error = "el motor no contesto a '" + request.value("type", "") + "' en " +
+        if (alive && error.empty()) error = "the engine did not answer '" + request.value("type", "") + "' within " +
                                             std::to_string(timeoutMs) + " ms";
         return std::nullopt;
     }
@@ -214,7 +214,7 @@ void RemoteClient::readerLoop() {
                 latest.rgba = std::move(msg.binary);
                 ++latest.seq;
             } else {
-                error = "frame con tamaño incoherente";
+                error = "frame with inconsistent size";
             }
             frameInFlight = false;
             continue;
@@ -229,12 +229,12 @@ void RemoteClient::readerLoop() {
                 cv.notify_all();
             } else if (j.contains("ok") && !j.value("ok", true)) {
                 // Respuesta a algo enviado sin esperar (set_property…): solo importa si falló.
-                error = "el motor rechazo una peticion: " + j.value("error", std::string("?"));
+                error = "the engine rejected a request: " + j.value("error", std::string("?"));
                 std::cerr << "[remote] " << error << std::endl;
             }
         }
     }
-    fail(why.empty() ? "conexion cerrada" : why);
+    fail(why.empty() ? "connection closed" : why);
 }
 
 void RemoteClient::applyScene(const json& s) {

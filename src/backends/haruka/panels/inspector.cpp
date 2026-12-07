@@ -158,7 +158,7 @@ void InspectorPanel::renderMaterialPreview(Haruka::Core::Scene::SceneObject& obj
     int slotsWithTexture = 0;
     for (const auto& [slot, path] : obj.material->textures)
         if (!path.empty()) ++slotsWithTexture;
-    ImGui::TextDisabled("%d/5 slots con textura", slotsWithTexture);
+    ImGui::TextDisabled("%d/5 slots with a texture", slotsWithTexture);
     ImGui::EndGroup();
 }
 
@@ -327,7 +327,7 @@ void InspectorPanel::onImGuiRender() {
                             p, ImVec2(p.x + kThumb, p.y + kThumb), col, 3.0f);
                         ImGui::Dummy(ImVec2(kThumb, kThumb));
                         if (!cur.empty() && ImGui::IsItemHovered())
-                            ImGui::SetTooltip("No se pudo cargar:\n%s", cur.c_str());
+                            ImGui::SetTooltip("Could not load:\n%s", cur.c_str());
                     }
                     ImGui::SameLine();
 
@@ -553,20 +553,20 @@ void InspectorPanel::onImGuiRender() {
             // que lee el shader con `dbg>=10`. Por eso se listan TODOS los materiales, también los
             // sin textura (agua, hielo): aislarlos muestra dónde manda cada uno.
             if (sc.contains("materials") && sc["materials"].is_array()) {
-                if (ImGui::CollapsingHeader("Capas (materiales)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (ImGui::CollapsingHeader("Layers (materials)", ImGuiTreeNodeFlags_DefaultOpen)) {
                     Haruka::Core::Application* app = Haruka::Renderer::MotorInstance::getInstance().getApplication();
                     int dbg = app ? app->getPlanetarySystem()->debugView() : 0;
                     // Cambiar la vista de debug NO toca la escena: solo se pide al motor.
                     auto setView = [&](int v) { if (app) app->setPlanetDebugView(v); };
-                    ImGui::TextDisabled("Dónde manda cada material del terreno:");
+                    ImGui::TextDisabled("Where each terrain material wins:");
                     if (ImGui::Selectable("Normal", dbg == 0)) setView(0);
-                    if (ImGui::Selectable("Todas las capas", dbg == 6)) setView(6);
+                    if (ImGui::Selectable("All layers", dbg == 6)) setView(6);
                     int idx = 0;
                     for (const auto& m : sc["materials"]) {
                         if (!m.is_object()) continue;
                         const std::string nm = m.contains("name") && m["name"].is_string()
                                              ? m["name"].get<std::string>() : std::string();
-                        const std::string label = "Capa " + std::to_string(idx) + ": " +
+                        const std::string label = "Layer " + std::to_string(idx) + ": " +
                                                   (nm.empty() ? "?" : nm);
                         const int val = 10 + idx;
                         if (ImGui::Selectable(label.c_str(), dbg == val)) setView(val);
@@ -579,11 +579,11 @@ void InspectorPanel::onImGuiRender() {
             // clima/forma × densityMap). El índice es la POSICIÓN en `surface.propLayers` — el
             // mismo valor que lee el shader con `dbg>=40`. Solo se listan capas que instalan mesh.
             if (sc.contains("propLayers") && sc["propLayers"].is_array()) {
-                if (ImGui::CollapsingHeader("Capas (props / spawn)", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (ImGui::CollapsingHeader("Layers (props / spawn)", ImGuiTreeNodeFlags_DefaultOpen)) {
                     Haruka::Core::Application* app = Haruka::Renderer::MotorInstance::getInstance().getApplication();
                     int dbg = app ? app->getPlanetarySystem()->debugView() : 0;
                     auto setView = [&](int v) { if (app) app->setPlanetDebugView(v); };
-                    ImGui::TextDisabled("Dónde instalaría cada capa de objetos:");
+                    ImGui::TextDisabled("Where each object layer would place:");
                     if (ImGui::Selectable("Normal", dbg == 0)) setView(0);
                     int idx = 0;
                     for (const auto& p : sc["propLayers"]) {
@@ -607,7 +607,7 @@ void InspectorPanel::onImGuiRender() {
             // una regla (zona, clima, pendiente) + cómo se ve (albedo, color). Editar aquí y pulsar
             // "Regenerar planeta" es exactamente el mismo camino que la carga de escena, así que lo
             // que se ve tras regenerar es lo que se vería al abrir el proyecto.
-            if (ImGui::CollapsingHeader("Materiales (editar)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::CollapsingHeader("Materials (edit)", ImGuiTreeNodeFlags_DefaultOpen)) {
                 if (!sc.contains("materials") || !sc["materials"].is_array())
                     sc["materials"] = nlohmann::json::array();
                 auto& mats = sc["materials"];
@@ -624,7 +624,7 @@ void InspectorPanel::onImGuiRender() {
                             std::string nm = m.value("name", std::string());
                             char nb[128] = {0};
                             strncpy(nb, nm.c_str(), sizeof(nb) - 1);
-                            if (ImGui::InputText("Nombre", nb, sizeof(nb))) {
+                            if (ImGui::InputText("Name", nb, sizeof(nb))) {
                                 m["name"] = std::string(nb); changed = true;
                             }
                         }
@@ -632,7 +632,7 @@ void InspectorPanel::onImGuiRender() {
                             std::string alb = m.value("albedo", std::string());
                             char ab[512] = {0};
                             strncpy(ab, alb.c_str(), sizeof(ab) - 1);
-                            if (ImGui::InputText("Textura (albedo)", ab, sizeof(ab))) {
+                            if (ImGui::InputText("Texture (albedo)", ab, sizeof(ab))) {
                                 m["albedo"] = std::string(ab); changed = true;
                             }
                             ImGui::SameLine();
@@ -650,7 +650,7 @@ void InspectorPanel::onImGuiRender() {
                                 z[1] = m["zone"][1].get<int>();
                                 z[2] = m["zone"][2].get<int>();
                             }
-                            if (ImGui::DragInt3("Zona (RGB)", z, 1, 0, 255)) {
+                            if (ImGui::DragInt3("Zone (RGB)", z, 1, 0, 255)) {
                                 m["zone"] = {z[0], z[1], z[2]}; changed = true;
                             }
                         }
@@ -660,13 +660,13 @@ void InspectorPanel::onImGuiRender() {
                                 sl[0] = m["slope"][0].get<float>();
                                 sl[1] = m["slope"][1].get<float>();
                             }
-                            if (ImGui::DragFloat2("Pendiente", sl, 0.01f, 0.0f, 1.0f)) {
+                            if (ImGui::DragFloat2("Slope", sl, 0.01f, 0.0f, 1.0f)) {
                                 m["slope"] = {sl[0], sl[1]}; changed = true;
                             }
                         }
                         {
                             bool sub = m.value("submerged", false);
-                            if (ImGui::Checkbox("Bajo el agua", &sub)) {
+                            if (ImGui::Checkbox("Underwater", &sub)) {
                                 m["submerged"] = sub; changed = true;
                             }
                         }
@@ -681,11 +681,11 @@ void InspectorPanel::onImGuiRender() {
                             if (ImGui::ColorEdit3("Color", col)) {
                                 m["color"] = {col[0], col[1], col[2]}; changed = true;
                             }
-                            if (ImGui::SliderFloat("Peso color", &cw, 0.0f, 1.0f)) {
+                            if (ImGui::SliderFloat("Colour weight", &cw, 0.0f, 1.0f)) {
                                 m["colorWeight"] = cw; changed = true;
                             }
                         }
-                        if (ImGui::Button("Borrar capa##m")) delIdx = mi;
+                        if (ImGui::Button("Delete layer##m")) delIdx = mi;
                     }
                     ImGui::PopID();
                     ++mi;
@@ -694,9 +694,9 @@ void InspectorPanel::onImGuiRender() {
                     mats.erase(mats.begin() + delIdx);
                     changed = true;
                 }
-                if (ImGui::Button("+ Añadir capa")) {
+                if (ImGui::Button("+ Add layer")) {
                     mats.push_back(nlohmann::json::object({
-                        {"name", "Capa " + std::to_string(mats.size())},
+                        {"name", "Layer " + std::to_string(mats.size())},
                         {"albedo", ""},
                         {"zone", {128, 128, 128}},
                         {"slope", {0.0, 1.0}},
@@ -711,34 +711,34 @@ void InspectorPanel::onImGuiRender() {
                 auto preset = [&](const nlohmann::json& jm) {
                     mats.push_back(jm); changed = true;
                 };
-                if (ImGui::SmallButton("Arena")) preset(nlohmann::json::object({
-                    {"name", "arena"}, {"albedo", "sand_albedo.png"},
+                if (ImGui::SmallButton("Sand")) preset(nlohmann::json::object({
+                    {"name", "sand"}, {"albedo", "sand_albedo.png"},
                     {"normal", "sand_normal.png"}, {"zone", {214, 198, 142}},
                     {"slope", {0.0, 0.2}}, {"color", {0.72, 0.66, 0.47}},
                     {"colorWeight", 1.0}, {"grain", 1.0}, {"detail", 0.9}}));
-                if (ImGui::SmallButton("Hierba")) preset(nlohmann::json::object({
-                    {"name", "hierba"}, {"albedo", "grass_albedo.png"},
+                if (ImGui::SmallButton("Grass")) preset(nlohmann::json::object({
+                    {"name", "grass"}, {"albedo", "grass_albedo.png"},
                     {"normal", "grass_normal.png"}, {"zone", {118, 158, 96}},
                     {"slope", {0.0, 0.6}}, {"color", {0.3, 0.42, 0.22}},
                     {"colorWeight", 1.0}, {"grain", 1.0}, {"detail", 1.0}}));
-                if (ImGui::SmallButton("Tierra")) preset(nlohmann::json::object({
-                    {"name", "tierra"}, {"albedo", "land_albedo.png"},
+                if (ImGui::SmallButton("Dirt")) preset(nlohmann::json::object({
+                    {"name", "dirt"}, {"albedo", "land_albedo.png"},
                     {"normal", "land_normal.png"}, {"zone", {150, 120, 90}},
                     {"slope", {0.1, 0.8}}, {"color", {0.45, 0.34, 0.22}},
                     {"colorWeight", 1.0}, {"grain", 1.0}, {"detail", 1.0}}));
-                if (ImGui::SmallButton("Roca")) preset(nlohmann::json::object({
-                    {"name", "roca"}, {"albedo", "rock_albedo.png"},
+                if (ImGui::SmallButton("Rock")) preset(nlohmann::json::object({
+                    {"name", "rock"}, {"albedo", "rock_albedo.png"},
                     {"normal", "rock_normal.png"}, {"zone", {130, 130, 135}},
                     {"slope", {0.5, 1.0}}, {"color", {0.33, 0.3, 0.27}},
                     {"colorWeight", 0.8}, {"priority", 3.0}, {"grain", 1.3},
                     {"detail", 1.4}, {"feather", 0.01}}));
-                if (ImGui::SmallButton("Agua")) preset(nlohmann::json::object({
-                    {"name", "agua"}, {"zone", {42, 106, 186}},
+                if (ImGui::SmallButton("Water")) preset(nlohmann::json::object({
+                    {"name", "water"}, {"zone", {42, 106, 186}},
                     {"submerged", true}, {"color", {0.09, 0.22, 0.45}},
                     {"colorWeight", 1.0}, {"grain", 0.2}, {"detail", 0.3},
                     {"tint", {0.9, 0.95, 1.0}}}));
-                if (ImGui::SmallButton("Hielo")) preset(nlohmann::json::object({
-                    {"name", "hielo"}, {"zone", {240, 240, 250}},
+                if (ImGui::SmallButton("Ice")) preset(nlohmann::json::object({
+                    {"name", "ice"}, {"zone", {240, 240, 250}},
                     {"color", {0.86, 0.89, 0.93}}, {"colorWeight", 1.0},
                     {"grain", 0.15}, {"detail", 0.35}}));
                 if (changed && onSceneChanged) onSceneChanged();
@@ -750,17 +750,17 @@ void InspectorPanel::onImGuiRender() {
             // la capa [0] instala y reclama su radio; las siguientes respetan lo reclamado.
             // Vive en `surfaceConfig["propLayers"]` — el motor lo recibe completo dentro del
             // raw del planeta (ver PropLayerTable en el motor) y lo parsea al regenerar.
-            if (ImGui::CollapsingHeader("Capas de objetos (props)", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::CollapsingHeader("Object layers (props)", ImGuiTreeNodeFlags_DefaultOpen)) {
                 if (!sc.contains("propLayers") || !sc["propLayers"].is_array())
                     sc["propLayers"] = nlohmann::json::array();
                 auto& pl = sc["propLayers"];
-                ImGui::TextDisabled("El ORDEN de arriba a abajo es la prioridad: la 1ª capa instala y reclama primero.");
+                ImGui::TextDisabled("Top-to-bottom ORDER is priority: the 1st layer places and claims first.");
                 int delIdx = -1, moveFrom = -1, moveTo = -1;
                 int pi = 0;
                 for (auto& layer : pl) {
                     if (!layer.is_object()) { ++pi; continue; }
                     const std::string hdr = layer.value("name", std::string()).empty()
-                        ? "Capa " + std::to_string(pi) : layer["name"].get<std::string>();
+                        ? "Layer " + std::to_string(pi) : layer["name"].get<std::string>();
                     ImGui::PushID(pi);
                     // Flechas de REORDENACIÓN (prioridad). Solo tienen sentido hacia el
                     // vecino: mover hacia arriba/abajo es deslizar en la lista.
@@ -773,7 +773,7 @@ void InspectorPanel::onImGuiRender() {
                             std::string nm = layer.value("name", std::string());
                             char nb[128] = {0};
                             strncpy(nb, nm.c_str(), sizeof(nb) - 1);
-                            if (ImGui::InputText("Nombre", nb, sizeof(nb))) {
+                            if (ImGui::InputText("Name", nb, sizeof(nb))) {
                                 layer["name"] = std::string(nb); changed = true;
                             }
                         }
@@ -781,15 +781,15 @@ void InspectorPanel::onImGuiRender() {
                             std::string ms = layer.value("mesh", std::string());
                             char mb[128] = {0};
                             strncpy(mb, ms.c_str(), sizeof(mb) - 1);
-                            if (ImGui::InputText("Instala (mesh)", mb, sizeof(mb))) {
+                            if (ImGui::InputText("Places (mesh)", mb, sizeof(mb))) {
                                 layer["mesh"] = std::string(mb); changed = true;
                             }
                             ImGui::SameLine();
-                            ImGui::TextDisabled("árbol=tree, roca=rock, casa=house…");
+                            ImGui::TextDisabled("e.g. tree, rock, house...");
                         }
                         {
                             float den = layer.value("density", 1.0f);
-                            if (ImGui::SliderFloat("Densidad", &den, 0.0f, 1.0f)) {
+                            if (ImGui::SliderFloat("Density", &den, 0.0f, 1.0f)) {
                                 layer["density"] = den; changed = true;
                             }
                         }
@@ -800,7 +800,7 @@ void InspectorPanel::onImGuiRender() {
                             std::string dm = layer.value("densityMap", std::string());
                             char db[512] = {0};
                             strncpy(db, dm.c_str(), sizeof(db) - 1);
-                            if (ImGui::InputText("Mapa de distribución", db, sizeof(db))) {
+                            if (ImGui::InputText("Density map", db, sizeof(db))) {
                                 layer["densityMap"] = std::string(db); changed = true;
                             }
                             ImGui::SameLine();
@@ -819,13 +819,13 @@ void InspectorPanel::onImGuiRender() {
                             std::string wh = layer.value("when", std::string());
                             char wb[512] = {0};
                             strncpy(wb, wh.c_str(), sizeof(wb) - 1);
-                            if (ImGui::InputText("Condición (when)", wb, sizeof(wb))) {
+                            if (ImGui::InputText("Condition (when)", wb, sizeof(wb))) {
                                 layer["when"] = std::string(wb); changed = true;
                             }
                             if (!wh.empty()) {
                                 std::string werr;
                                 if (Haruka::World::Props::parsePropCond(wh, werr)) {
-                                    ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "condición válida");
+                                    ImGui::TextColored(ImVec4(0.4f, 0.9f, 0.4f, 1.0f), "valid condition");
                                 } else {
                                     ImGui::TextColored(ImVec4(0.95f, 0.4f, 0.35f, 1.0f), "%s", werr.c_str());
                                 }
@@ -834,19 +834,19 @@ void InspectorPanel::onImGuiRender() {
                         {
                             float smin = layer.value("scaleMin", 0.8f);
                             float smax = layer.value("scaleMax", 1.3f);
-                            if (ImGui::DragFloat2("Escala min/max", &smin, 0.05f, 0.1f, 10.0f)) {
+                            if (ImGui::DragFloat2("Scale min/max", &smin, 0.05f, 0.1f, 10.0f)) {
                                 layer["scaleMin"] = smin; layer["scaleMax"] = smax; changed = true;
                             }
                         }
                         {
                             float cr = layer.value("claimRadius", 0.0f);
-                            if (ImGui::DragFloat("Radio de exclusión (m)", &cr, 0.1f, 0.0f, 100.0f)) {
+                            if (ImGui::DragFloat("Exclusion radius (m)", &cr, 0.1f, 0.0f, 100.0f)) {
                                 layer["claimRadius"] = cr; changed = true;
                             }
                         }
                         {
                             float hm[2] = {layer.value("humMin", 0.0f), layer.value("humMax", 1.0f)};
-                            if (ImGui::DragFloat2("Humedad min/max", hm, 0.01f, 0.0f, 1.0f)) {
+                            if (ImGui::DragFloat2("Humidity min/max", hm, 0.01f, 0.0f, 1.0f)) {
                                 layer["humMin"] = hm[0]; layer["humMax"] = hm[1]; changed = true;
                             }
                         }
@@ -858,7 +858,7 @@ void InspectorPanel::onImGuiRender() {
                         }
                         {
                             float sp[2] = {layer.value("slopeMin", 0.0f), layer.value("slopeMax", 1.0f)};
-                            if (ImGui::DragFloat2("Pendiente min/max", sp, 0.01f, 0.0f, 1.0f)) {
+                            if (ImGui::DragFloat2("Slope min/max", sp, 0.01f, 0.0f, 1.0f)) {
                                 layer["slopeMin"] = sp[0]; layer["slopeMax"] = sp[1]; changed = true;
                             }
                         }
@@ -868,7 +868,7 @@ void InspectorPanel::onImGuiRender() {
                                 layer["feather"] = fe; changed = true;
                             }
                         }
-                        if (ImGui::Button("Borrar capa##p")) delIdx = pi;
+                        if (ImGui::Button("Delete layer##p")) delIdx = pi;
                     }
                     ImGui::PopID();
                     ++pi;
@@ -881,9 +881,9 @@ void InspectorPanel::onImGuiRender() {
                     pl.erase(pl.begin() + delIdx);
                     changed = true;
                 }
-                if (ImGui::Button("+ Añadir capa de objeto")) {
+                if (ImGui::Button("+ Add object layer")) {
                     pl.push_back(nlohmann::json::object({
-                        {"name", "capa" + std::to_string(pl.size())},
+                        {"name", "layer" + std::to_string(pl.size())},
                         {"mesh", "tree"},
                         {"density", 1.0},
                         {"scaleMin", 0.8}, {"scaleMax", 1.3},
@@ -900,28 +900,28 @@ void InspectorPanel::onImGuiRender() {
                 auto propPreset = [&](const nlohmann::json& jp) {
                     pl.push_back(jp); changed = true;
                 };
-                if (ImGui::SmallButton("Árbol")) propPreset(nlohmann::json::object({
+                if (ImGui::SmallButton("Tree")) propPreset(nlohmann::json::object({
                     {"name", "tree"}, {"mesh", "tree"},
                     {"humMin", 0.15}, {"humMax", 1.0},
                     {"tempMin", -2.0}, {"tempMax", 32.0},
                     {"slopeMin", 0.0}, {"slopeMax", 0.6},
                     {"density", 0.9}, {"scaleMin", 0.8}, {"scaleMax", 1.3},
                     {"claimRadius", 0.3}, {"feather", 0.08}}));
-                if (ImGui::SmallButton("Roca")) propPreset(nlohmann::json::object({
+                if (ImGui::SmallButton("Rock")) propPreset(nlohmann::json::object({
                     {"name", "rock"}, {"mesh", "rock"},
                     {"humMin", 0.0}, {"humMax", 1.0},
                     {"tempMin", -1000.0}, {"tempMax", 1000.0},
                     {"slopeMin", 0.2}, {"slopeMax", 1.0},
                     {"density", 0.4}, {"scaleMin", 0.8}, {"scaleMax", 1.2},
                     {"claimRadius", 0.4}, {"feather", 0.08}}));
-                if (ImGui::SmallButton("Casa")) propPreset(nlohmann::json::object({
+                if (ImGui::SmallButton("House")) propPreset(nlohmann::json::object({
                     {"name", "build"}, {"mesh", "house"},
                     {"humMin", 0.35}, {"humMax", 0.95},
                     {"tempMin", -5.0}, {"tempMax", 38.0},
                     {"slopeMin", 0.0}, {"slopeMax", 0.35},
                     {"density", 0.2}, {"scaleMin", 0.9}, {"scaleMax", 1.1},
                     {"claimRadius", 6.0}, {"feather", 0.08}}));
-                if (ImGui::SmallButton("Camino")) propPreset(nlohmann::json::object({
+                if (ImGui::SmallButton("Path")) propPreset(nlohmann::json::object({
                     {"name", "path"}, {"mesh", "path"},
                     {"humMin", 0.30}, {"humMax", 0.98},
                     {"tempMin", -10.0}, {"tempMax", 35.0},
@@ -932,7 +932,7 @@ void InspectorPanel::onImGuiRender() {
             }
 
             ImGui::Separator();
-            if (ImGui::Button("Regenerar planeta##planet")) {
+            if (ImGui::Button("Regenerate planet##planet")) {
                 if (Haruka::Core::Application* app = Haruka::Renderer::MotorInstance::getInstance().getApplication()) {
                     app->regeneratePlanet(obj->name);
                 }

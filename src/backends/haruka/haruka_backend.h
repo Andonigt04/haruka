@@ -17,6 +17,7 @@
 #include "panels/prefab_panel.h"
 #include "panels/world_panel.h"
 
+#include <filesystem>
 #include <memory>
 #include <string>
 
@@ -58,6 +59,12 @@ public:
 
     bool canPlay() const override { return currentProject != nullptr; }
     bool isPlaying() const override { return isPlayMode; }
+
+    // A procedural texture graph (`.graph`, saved from the Node Graph Editor) bakes to its albedo.
+    bool canBakeTexture(const std::string& source) const override { return std::filesystem::path(source).extension() == ".graph"; }
+    bool bakeTexture(const std::string& source, const std::string& outPng, std::string* error) override {
+        return bakeTextureGraphFile(source, outPng, error);
+    }
     void enterPlay() override;
     void exitPlay() override;
 

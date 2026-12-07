@@ -32,7 +32,7 @@ void WorldPanel::attachWorld() {
     if (m_panel.world() != w) {
         m_panel.setWorld(w, tp ? tp->position() : glm::dvec3(0.0), tp ? tp->radius() : 0.0);
         m_panel.setDesignerMode(true);   // el editor escribe en el MUNDO, nunca en una partida
-        if (w) std::printf("[WorldPanel] campo del planeta '%s' enganchado: %zu cuevas · %zu islas · modo disenador\n",
+        if (w) std::printf("[WorldPanel] planet field '%s' attached: %zu caves · %zu islands · designer mode\n",
                            tp->name().c_str(), w->caveDefs().size(), w->islandDefs().size());
     }
     if (m_wired) return;
@@ -125,43 +125,43 @@ void WorldPanel::syncFromScene() {
 // nivel del mar (lo azul es donde habrá agua). El esculpido es el pincel de siempre, debajo: los
 // mismos trazos sobre el campo que las cuevas y las islas. Ver `Application::EditView`.
 static void drawProbe(const char* label, const Haruka::Core::Application::SurfaceProbe& p) {
-    if (!p.ok) { ImGui::TextDisabled("%s: sin planeta", label); return; }
+    if (!p.ok) { ImGui::TextDisabled("%s: no planet", label); return; }
     ImGui::Text("%s", label);
     ImGui::Indent();
     ImGui::Text("lat %.5f  lon %.5f", p.latDeg, p.lonDeg);
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("La convención de SURVIVAL_SPAWN=lat,lon: con estas coordenadas el juego aparece aquí.");
-    ImGui::Text("sobre el mar %.1f m", p.altSeaM);
-    ImGui::Text("suelo %.1f m%s  ·  sobre el suelo %.1f m", p.groundSeaM,
-                p.underWater ? " (bajo el mar)" : "", p.aboveGroundM);
+        ImGui::SetTooltip("Same convention as SURVIVAL_SPAWN=lat,lon: with these coordinates the game spawns here.");
+    ImGui::Text("above sea %.1f m", p.altSeaM);
+    ImGui::Text("ground %.1f m%s  ·  above ground %.1f m", p.groundSeaM,
+                p.underWater ? " (below sea)" : "", p.aboveGroundM);
     ImGui::Unindent();
 }
 
 void WorldPanel::drawEditView() {
     Haruka::Core::Application* app = Haruka::Renderer::MotorInstance::getInstance().getApplication();
     if (!app) return;
-    if (!ImGui::CollapsingHeader("Vista de edición", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    if (!ImGui::CollapsingHeader("Edit view", ImGuiTreeNodeFlags_DefaultOpen)) return;
     Haruka::Core::Application::EditView v = app->editView();
     bool changed = false;
-    if (ImGui::Button("Modo terreno")) { v.weather = false; v.water = false; v.seaTint = true; changed = true; }
+    if (ImGui::Button("Terrain mode")) { v.weather = false; v.water = false; v.seaTint = true; changed = true; }
     ImGui::SameLine();
     if (ImGui::Button("Normal")) { v = Haruka::Core::Application::EditView{}; changed = true; }
-    changed |= ImGui::Checkbox("Clima (nubes, lluvia, nieve)", &v.weather);
-    changed |= ImGui::Checkbox("Agua (mar, lagos)", &v.water);
-    changed |= ImGui::Checkbox("Cota sobre el mar", &v.seaTint);
+    changed |= ImGui::Checkbox("Weather (clouds, rain, snow)", &v.weather);
+    changed |= ImGui::Checkbox("Water (sea, lakes)", &v.water);
+    changed |= ImGui::Checkbox("Height above sea", &v.seaTint);
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Verde/ocre/marrón/blanco sobre el nivel del mar, azul debajo (ahí habrá agua).\n"
-                          "Línea amarilla = costa (cota 0). Isolíneas cada 10/50/250/1000 m según el zoom.");
+        ImGui::SetTooltip("Green/ochre/brown/white above sea level, blue below (water will be there).\n"
+                          "Yellow line = coast (height 0). Contours every 10/50/250/1000 m depending on zoom.");
     if (changed) app->setEditView(v);
 
     if (const Haruka::Core::Camera* cam = app->getCamera())
-        drawProbe("Cámara", app->probeSurface(cam->position));
+        drawProbe("Camera", app->probeSurface(cam->position));
     if (m_panel.hoverHit())
         drawProbe("Cursor", app->probeSurface(m_panel.hoverPos()));
     else if (v.seaTint || m_panel.tool() != Haruka::Tools::WorldEditPanel::Tool::None)
-        ImGui::TextDisabled("Cursor: fuera del terreno");
+        ImGui::TextDisabled("Cursor: off the terrain");
     else
-        ImGui::TextDisabled("Cursor: activa \"Cota sobre el mar\" o un pincel para leerlo");
+        ImGui::TextDisabled("Cursor: enable \"Height above sea\" or a brush to read it");
     ImGui::Separator();
 }
 

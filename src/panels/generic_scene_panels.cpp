@@ -33,7 +33,7 @@ void drawNode(ISceneModel* model, const std::vector<SceneNode>& nodes, const Sce
 
 void GenericHierarchyPanel::onImGuiRender() {
     if (!ImGui::Begin("Scene Hierarchy")) { ImGui::End(); return; }
-    if (!model) { ImGui::TextDisabled("Sin escena."); ImGui::End(); return; }
+    if (!model) { ImGui::TextDisabled("No scene."); ImGui::End(); return; }
 
     const std::vector<SceneNode> nodes = model->nodes();
     const std::string selected = model->selected();
@@ -42,19 +42,19 @@ void GenericHierarchyPanel::onImGuiRender() {
     // Raíz = sin padre o con un padre que no está (el motor puede mandar un subárbol).
     for (const auto& n : nodes)
         if (n.parent.empty() || !ids.count(n.parent)) drawNode(model, nodes, n, selected, visited);
-    if (nodes.empty()) ImGui::TextDisabled("La escena esta vacia.");
+    if (nodes.empty()) ImGui::TextDisabled("The scene is empty.");
     ImGui::End();
 }
 
 void GenericInspectorPanel::onImGuiRender() {
     if (!ImGui::Begin("Inspector")) { ImGui::End(); return; }
-    if (!model) { ImGui::TextDisabled("Sin escena."); ImGui::End(); return; }
+    if (!model) { ImGui::TextDisabled("No scene."); ImGui::End(); return; }
 
     const std::string sel = model->selected();
     const std::vector<SceneNode> nodes = model->nodes();
     const auto it = std::find_if(nodes.begin(), nodes.end(), [&](const SceneNode& n) { return n.id == sel; });
     if (it == nodes.end()) {
-        ImGui::TextDisabled("Nada seleccionado.");
+        ImGui::TextDisabled("Nothing selected.");
     } else {
         ImGui::Text("%s", it->name.c_str());
         ImGui::TextDisabled("%s · id %s", it->type.c_str(), it->id.c_str());
@@ -98,7 +98,7 @@ void GenericInspectorPanel::editProperty(const SceneNode& node, const ScenePrope
         std::snprintf(buf, sizeof buf, "%s", cur.str.c_str());
         if (ImGui::InputText(label, buf, sizeof buf)) { cur.str = buf; changed = true; }
     } else {
-        ImGui::TextDisabled("%s: tipo '%s' sin widget", label, cur.type.c_str());
+        ImGui::TextDisabled("%s: type '%s' has no widget", label, cur.type.c_str());
     }
 
     if (ImGui::IsItemActivated()) {

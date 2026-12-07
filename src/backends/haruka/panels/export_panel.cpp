@@ -112,7 +112,7 @@ void ExportPanel::render(Haruka::Core::Project* proj) {
                                      ImVec2(-1, 80));
             ImGui::InputText("Shaders Folder##export", shadersPath, sizeof(shadersPath));
             ImGui::SameLine();
-            ImGui::TextDisabled("(Ruta a copiar en ../shaders)");
+            ImGui::TextDisabled("(Path to copy into ../shaders)");
         }
         
         // ===== CONFIGURACIÓN DE BUILD =====
@@ -169,14 +169,14 @@ void ExportPanel::render(Haruka::Core::Project* proj) {
             }
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("(Carpeta destino del export)");
+        ImGui::TextDisabled("(Export destination folder)");
         
         ImGui::Separator();
         
         // ===== VALIDACIÓN =====
         bool isValid = validateSettings();
         if (!isValid) {
-            ImGui::TextColored(ImVec4(1, 1, 0, 1), "⚠ Game Name, Version, and Author are required");
+            ImGui::TextColored(ImVec4(1, 1, 0, 1), "(!) Game Name, Version, and Author are required");
         }
         
         ImGui::Separator();
@@ -416,7 +416,7 @@ void ExportPanel::updateExportTask() {
         runFile.close();
         fs::permissions(batchState->runScriptPath, fs::perms::owner_exec | fs::perms::owner_write | fs::perms::owner_read);
 
-        exportStatus = "✓ Game exported successfully to " + batchState->exportFolder.string();
+        exportStatus = "OK Game exported successfully to " + batchState->exportFolder.string();
         exportStatusError = false;
         if (activeTask) activeTask->reportComplete(exportStatus);
     } catch (const std::exception& e) {

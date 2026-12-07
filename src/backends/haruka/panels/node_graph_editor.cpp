@@ -1,4 +1,5 @@
 #include "node_graph_editor.h"
+#include "graph_engine.h"
 
 #include "Haruka/Core/Components/MaterialComponent.h"
 #include "Haruka/IO/ImageWriter.h"
@@ -7,6 +8,7 @@
 #include "Haruka/Tools/ProcGraph/ProcMath.h"
 #include "Haruka/Tools/ProcGraph/ProcTexture.h"
 #include "Haruka/Tools/ProcGraph/ProcOrganic.h"
+#include "Haruka/Tools/ProcGraph/ProcPattern.h"
 #include "Haruka/RHI/RHIDevice.h"
 #include "Haruka/Core/Application.h"
 #include "Haruka/Renderer/RenderTarget.h"
@@ -16,6 +18,8 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <nfd.h>
 #include <iostream>
 
 namespace fs = std::filesystem;
@@ -30,282 +34,7 @@ using Haruka::Tools::ProcGraph::SocketDesc;
 using Haruka::Tools::ProcGraph::Value;
 
 namespace {
-
-// ===========================================================================
-// Lecturas JSON tolerantes: nlohmann lanza excepciones si se lee con un tipo
-// distinto al almacenado (p.ej. `get<int>` sobre un float), así que leemos
-// number/boolean y casteamos manualmente.
-// ===========================================================================
-int jint(const nlohmann::json& j, const std::string& k, int def) {
-    if (!j.is_object() || !j.contains(k)) return def;
-    const auto& v = j[k];
-    if (v.is_boolean()) return v.get<bool>() ? 1 : 0;
-    if (v.is_number()) return (int)v.get<double>();
-    return def;
-}
-float jfloat(const nlohmann::json& j, const std::string& k, float def) {
-    if (!j.is_object() || !j.contains(k)) return def;
-    const auto& v = j[k];
-    if (v.is_boolean()) return v.get<bool>() ? 1.0f : 0.0f;
-    if (v.is_number()) return (float)v.get<double>();
-    return def;
-}
-bool jbool(const nlohmann::json& j, const std::string& k, bool def) {
-    if (!j.is_object() || !j.contains(k)) return def;
-    const auto& v = j[k];
-    if (v.is_boolean()) return v.get<bool>();
-    if (v.is_number()) return v.get<double>() != 0.0;
-    return def;
-}
-
-// ===========================================================================
-// Catálogo de nodos del editor
-// ===========================================================================
-enum ParamKind { P_FLOAT, P_INT, P_COMBO, P_RAMP, P_BOOL };
-
-struct ParamInfo {
-    std::string key, label;
-    int kind = P_FLOAT;
-    float def = 0, min = 0, max = 1;
-    std::vector<std::string> options;
-};
-
-struct NodeInfo {
-    std::string type, label, category;
-    std::vector<ParamInfo> params;
-    std::vector<std::pair<std::string, int>> inputs;   // (name, kind)
-    std::vector<std::pair<std::string, int>> outputs;  // (name, kind)
-};
-
-const std::vector<NodeInfo>& nodeCatalog() {
-    static const std::vector<NodeInfo> cat = {
-        // --- Noise ---
-        { "perlin", "Perlin Noise", "Noise",
-          { {"scale", "Scale", P_FLOAT, 2.0f, 0.01f, 20.0f},
-            {"seed", "Seed", P_INT, 0, -1000, 1000} },
-          {}, {{"Value", 0}} },
-        { "fbm", "FBM", "Noise",
-          { {"mode", "Mode", P_COMBO, 0, 0, 0, {"Sum", "Max", "Min", "AbsSum"}},
-            {"scale", "Scale", P_FLOAT, 1.0f, 0.01f, 20.0f},
-            {"octaves", "Octaves", P_INT, 4, 1, 8},
-            {"lacunarity", "Lacunarity", P_FLOAT, 2.0f, 0.1f, 4.0f},
-            {"gain", "Gain", P_FLOAT, 0.5f, 0.0f, 1.0f},
-            {"seed", "Seed", P_INT, 0, -1000, 1000} },
-          {}, {{"Value", 0}} },
-        { "voronoi", "Voronoi", "Noise",
-          { {"metric", "Metric", P_COMBO, 0, 0, 0, {"Euclidean", "Manhattan", "Chebyshev"}},
-            {"output", "Output", P_COMBO, 0, 0, 0, {"F1", "F2", "F1-F2", "Edge"}},
-            {"scale", "Scale", P_FLOAT, 2.0f, 0.01f, 20.0f},
-            {"seed", "Seed", P_INT, 0, -1000, 1000} },
-          {}, {{"Distance", 0}, {"Cell", 0}} },
-        { "voronoi_edge", "Voronoi Edge", "Noise",
-          { {"metric", "Metric", P_COMBO, 0, 0, 0, {"Euclidean", "Manhattan", "Chebyshev"}},
-            {"scale", "Scale", P_FLOAT, 2.0f, 0.01f, 20.0f},
-            {"seed", "Seed", P_INT, 0, -1000, 1000} },
-          {}, {{"Edge", 0}} },
-        { "white", "White Noise", "Noise",
-          { {"scale", "Scale", P_FLOAT, 2.0f, 0.01f, 20.0f},
-            {"seed", "Seed", P_INT, 0, -1000, 1000} },
-          {}, {{"Value", 0}} },
-        // --- Organic (árboles estilo anime) ---
-        { "knot", "Knots (nudos)", "Organic",
-          { {"count", "Count", P_INT, 8, 1, 64},
-            {"size", "Size", P_FLOAT, 1.0f, 0.2f, 3.0f},
-            {"seed", "Seed", P_INT, 0, -1000, 1000} },
-          {}, {{"Mask", 0}} },
-        { "branch", "Branches (ramas)", "Organic",
-          { {"width", "Width", P_FLOAT, 0.02f, 0.002f, 0.2f},
-            {"depth", "Depth", P_INT, 4, 2, 6},
-            {"seed", "Seed", P_INT, 0, -1000, 1000} },
-          {}, {{"Mask", 0}} },
-        // --- Math ---
-        { "math", "Math", "Math",
-          { {"op", "Op", P_COMBO, 0, 0, 0,
-             {"Add", "Subtract", "Multiply", "Divide", "Min", "Max", "Power", "ATan2", "Step", "SmoothStep"}} },
-          {{"A", 0}, {"B", 0}}, {{"Result", 0}} },
-        { "unary", "Unary", "Math",
-          { {"op", "Op", P_COMBO, 0, 0, 0,
-             {"Abs", "Negate", "Sin", "Cos", "Tan", "Sqrt", "Floor", "Ceil", "Round", "Fract", "Log", "Exp", "Normalize"}} },
-          {{"Value", 0}}, {{"Result", 0}} },
-        { "blend", "Blend", "Math",
-          { {"mode", "Mode", P_COMBO, 0, 0, 0,
-             {"Mix", "Add", "Subtract", "Multiply", "Screen", "Overlay", "SoftLight", "Burn", "Dodge"}} },
-          {{"A", 0}, {"B", 0}, {"Factor", 0}}, {{"Result", 0}} },
-        { "clamp", "Clamp", "Math",
-          {},
-          {{"Value", 0}, {"Min", 0}, {"Max", 0}}, {{"Result", 0}} },
-        { "maprange", "Map Range", "Math",
-          {},
-          {{"Value", 0}, {"In Min", 0}, {"In Max", 0}, {"Out Min", 0}, {"Out Max", 0}}, {{"Result", 0}} },
-        { "ramp", "Color Ramp", "Math",
-          { {"stops", "Stops", P_RAMP, 0, 0, 0} },
-          {{"Factor", 0}}, {{"Result", 0}} },
-        // --- Input ---
-        { "const", "Constant", "Input",
-          { {"value", "Value", P_FLOAT, 0.0f, -10.0f, 10.0f} },
-          {}, {{"Value", 0}} },
-        // --- Color ---
-        { "gradient", "Gradient", "Color",
-          { {"type", "Type", P_COMBO, 0, 0, 0, {"Linear X", "Linear Y", "Linear Z", "Radial"}},
-            {"scale", "Scale", P_FLOAT, 1.0f, 0.01f, 20.0f},
-            {"offset", "Offset", P_FLOAT, 0.0f, -10.0f, 10.0f} },
-          {}, {{"Value", 0}} },
-        { "checker", "Checker", "Color",
-          { {"size", "Size", P_FLOAT, 1.0f, 0.01f, 20.0f} },
-          {}, {{"Value", 0}} },
-        { "combine", "Combine RGB", "Color",
-          {},
-          {{"R", 0}, {"G", 0}, {"B", 0}}, {{"Color", 1}} },
-        { "domain", "Domain", "Color",
-          { {"op", "Op", P_COMBO, 0, 0, 0, {"Scale", "Offset", "Tile", "Mirror", "Warp"}},
-            {"amount", "Amount", P_FLOAT, 1.0f, 0.0f, 20.0f} },
-          {{"Source", 0}}, {{"Result", 0}} },
-        // --- Output ---
-        { "output", "Material Output", "Output",
-          { {"normalFromHeight", "Normal from height", P_BOOL, 1, 0, 1} },
-          {{"Albedo", 2}, {"Normal", 2}, {"Metallic", 2}, {"Roughness", 2}, {"AO", 2}},
-          {} },
-    };
-    return cat;
-}
-
-const NodeInfo* nodeInfo(const std::string& type) {
-    for (const auto& d : nodeCatalog()) {
-        if (d.type == type) return &d;
-    }
-    return nullptr;
-}
-
-// Sockets efectivos de un nodo (los de `domain` dependen de su op).
-std::pair<std::vector<std::pair<std::string, int>>, std::vector<std::pair<std::string, int>>>
-socketsFor(const std::string& type, const nlohmann::json& params) {
-    const NodeInfo* info = nodeInfo(type);
-    if (!info) return {};
-    if (type == "domain") {
-        std::vector<std::pair<std::string, int>> ins = {{"Source", 0}};
-        int op = jint(params, "op", 0);
-        switch (op) {
-            case 0: ins.push_back({"Scale", 0}); break;
-            case 1: ins.push_back({"Offset", 0}); break;
-            case 2: ins.push_back({"Size", 0}); break;
-            case 3: ins.push_back({"Size", 0}); break;
-            default: ins.push_back({"Amount", 0}); ins.push_back({"Noise", 0}); break;
-        }
-        return {ins, info->outputs};
-    }
-    return {info->inputs, info->outputs};
-}
-
-int outputKind(const std::string& type, int idx) {
-    auto sock = socketsFor(type, {});
-    if (idx >= 0 && idx < (int)sock.second.size()) return sock.second[idx].second;
-    return 0;
-}
-
-nlohmann::json defaultParams(const std::string& type) {
-    nlohmann::json j = nlohmann::json::object();
-    const NodeInfo* info = nodeInfo(type);
-    if (!info) return j;
-    for (const auto& p : info->params) {
-        if (p.kind == P_RAMP) {
-            j[p.key] = nlohmann::json::array({nlohmann::json::array({0.0, 0.0}),
-                                              nlohmann::json::array({1.0, 1.0})});
-        } else if (p.kind == P_INT || p.kind == P_COMBO) {
-            j[p.key] = (int)p.def;
-        } else if (p.kind == P_BOOL) {
-            j[p.key] = (bool)(p.def != 0.0f);
-        } else {
-            j[p.key] = p.def;
-        }
-    }
-    return j;
-}
-
-// ===========================================================================
-// Nodo del EDITOR que combina 3 floats en un Vec3 (el motor no lo trae).
-// ===========================================================================
-class CombineRGBNode : public Node {
-public:
-    std::string name() const override { return "Combine RGB"; }
-    std::vector<SocketDesc> inputs() const override {
-        return {{"R", DataType::Float}, {"G", DataType::Float}, {"B", DataType::Float}};
-    }
-    std::vector<SocketDesc> outputs() const override {
-        return {{"Color", DataType::Vec3}};
-    }
-    void evaluate(const Value* inputs, int, Value* outputs, int,
-                  float, float, float) override {
-        outputs[0] = Value::Vec3(inputs[0].asFloat(), inputs[1].asFloat(), inputs[2].asFloat());
-    }
-};
-
-// Construye el nodo del motor correspondiente a un tipo del editor.
-std::unique_ptr<Node> engineNode(const std::string& type, const nlohmann::json& p) {
-    using namespace Haruka::Tools::ProcGraph;
-    if (type == "const")         return std::make_unique<Haruka::Tools::ProcGraph::ConstNode>(jfloat(p, "value", 0.0f));
-    if (type == "perlin")        return std::make_unique<Haruka::Tools::ProcGraph::PerlinNode>(jint(p, "seed", 0), jfloat(p, "scale", 2.0f));
-    if (type == "white")         return std::make_unique<Haruka::Tools::ProcGraph::WhiteNode>(jint(p, "seed", 0), jfloat(p, "scale", 2.0f));
-    if (type == "voronoi")       return std::make_unique<Haruka::Tools::ProcGraph::VoronoiNode>(jint(p, "seed", 0), jfloat(p, "scale", 2.0f),
-                                                                      (Haruka::Tools::ProcGraph::VoronoiNode::Metric)jint(p, "metric", 0),
-                                                                      (Haruka::Tools::ProcGraph::VoronoiNode::Output)jint(p, "output", 0));
-    if (type == "voronoi_edge")  return std::make_unique<Haruka::Tools::ProcGraph::VoronoiEdgeNode>(jint(p, "seed", 0), jfloat(p, "scale", 2.0f),
-                                                                          (Haruka::Tools::ProcGraph::VoronoiNode::Metric)jint(p, "metric", 0));
-    if (type == "fbm") {
-        auto n = std::make_unique<Haruka::Tools::ProcGraph::FBMNode>(jint(p, "octaves", 4), jfloat(p, "lacunarity", 2.0f),
-                                           jfloat(p, "gain", 0.5f), (Haruka::Tools::ProcGraph::FBMNode::Mode)jint(p, "mode", 0),
-                                           jint(p, "seed", 0));
-        n->setNoiseFn(Haruka::Tools::ProcGraph::PerlinNode::perlin);
-        return n;
-    }
-    if (type == "gradient")      return std::make_unique<Haruka::Tools::ProcGraph::GradientNode>((Haruka::Tools::ProcGraph::GradientNode::Type)jint(p, "type", 0));
-    if (type == "checker")       return std::make_unique<Haruka::Tools::ProcGraph::CheckerNode>(jfloat(p, "size", 1.0f));
-    if (type == "math")          return std::make_unique<Haruka::Tools::ProcGraph::MathNode>((Haruka::Tools::ProcGraph::MathOp)jint(p, "op", 0));
-    if (type == "unary")         return std::make_unique<Haruka::Tools::ProcGraph::UnaryNode>((Haruka::Tools::ProcGraph::UnaryOp)jint(p, "op", 0));
-    if (type == "blend")         return std::make_unique<Haruka::Tools::ProcGraph::BlendNode>((Haruka::Tools::ProcGraph::BlendMode)jint(p, "mode", 0));
-    if (type == "ramp") {
-        auto n = std::make_unique<Haruka::Tools::ProcGraph::ColorRampNode>();
-        if (p.contains("stops") && p["stops"].is_array()) {
-            std::vector<Haruka::Tools::ProcGraph::ColorStop> stops;
-            for (const auto& s : p["stops"]) {
-                if (s.is_array() && s.size() >= 2) stops.push_back({(float)s[0], (float)s[1]});
-            }
-            if (!stops.empty()) n->setStops(stops);
-        }
-        return n;
-    }
-    if (type == "clamp")         return std::make_unique<Haruka::Tools::ProcGraph::ClampNode>(jfloat(p, "min", 0.0f), jfloat(p, "max", 1.0f));
-    if (type == "maprange")      return std::make_unique<Haruka::Tools::ProcGraph::MapRangeNode>(jfloat(p, "inMin", 0.0f), jfloat(p, "inMax", 1.0f),
-                                                                       jfloat(p, "outMin", 0.0f), jfloat(p, "outMax", 1.0f));
-    if (type == "domain")        return std::make_unique<Haruka::Tools::ProcGraph::DomainNode>((Haruka::Tools::ProcGraph::DomainNode::Op)jint(p, "op", 0), jfloat(p, "amount", 1.0f));
-    if (type == "combine")       return std::make_unique<CombineRGBNode>();
-    if (type == "knot")          return std::make_unique<Haruka::Tools::ProcGraph::KnotNode>(jint(p, "seed", 0), jint(p, "count", 8), jfloat(p, "size", 1.0f));
-    if (type == "branch")        return std::make_unique<Haruka::Tools::ProcGraph::BranchNode>(jint(p, "seed", 0), jfloat(p, "width", 0.02f), jint(p, "depth", 4));
-    return nullptr;
-}
-
-// Slots del Material Output
-const char* slotByIndex(int i) {
-    static const char* s[5] = {"albedo", "normal", "metallic", "roughness", "ao"};
-    return (i >= 0 && i < 5) ? s[i] : "albedo";
-}
-int slotIndex(const std::string& slot) {
-    if (slot == "normal") return 1;
-    if (slot == "metallic") return 2;
-    if (slot == "roughness") return 3;
-    if (slot == "ao") return 4;
-    return 0;
-}
-
-std::string sanitizeName(const std::string& in) {
-    std::string out;
-    out.reserve(in.size());
-    for (char c : in) {
-        if (std::isalnum((unsigned char)c) || c == '_' || c == '-') out += c;
-        else out += '_';
-    }
-    if (out.empty()) out = "obj";
-    return out;
-}
+using namespace graph_engine;
 
 ImU32 categoryColor(const std::string& cat) {
     if (cat == "Noise")  return IM_COL32(36, 110, 120, 255);
@@ -313,10 +42,12 @@ ImU32 categoryColor(const std::string& cat) {
     if (cat == "Input")  return IM_COL32(60, 120, 60, 255);
     if (cat == "Color")  return IM_COL32(110, 60, 140, 255);
     if (cat == "Output") return IM_COL32(150, 50, 50, 255);
+    if (cat == "Pattern") return IM_COL32(120, 100, 40, 255);
     return IM_COL32(60, 60, 70, 255);
 }
 
 } // namespace
+
 
 // ===========================================================================
 // Modelo del grafo
@@ -673,7 +404,7 @@ NodeGraphEditorPanel::NodeLayout NodeGraphEditorPanel::computeLayout(const GNode
 
     int pRows = 0;
     if (const NodeInfo* info = nodeInfo(n.type)) {
-        if (n.type == "ramp") {
+        if (n.type == "ramp" || n.type == "ramp_rgb") {
             int stops = n.params.contains("stops") && n.params["stops"].is_array()
                             ? (int)n.params["stops"].size() : 0;
             pRows = stops + 1;
@@ -779,6 +510,31 @@ void NodeGraphEditorPanel::renderToolbar() {
 
     ImGui::SameLine();
     if (ImGui::Button("Bake Textures")) bakeTextures();
+    // A graph as its own file: a plan material (or anything else) can use it as a texture, baked on demand.
+    ImGui::SameLine();
+    if (ImGui::Button("Save graph...")) {
+        nfdchar_t* out = nullptr;
+        if (NFD_SaveDialog("graph", projectPath.empty() ? nullptr : projectPath.c_str(), &out) == NFD_OKAY) {
+            std::string p = out;
+            free(out);
+            if (fs::path(p).extension() != ".graph") p += ".graph";
+            nlohmann::json j = serializeGraph();
+            j["format"] = "haruka-graph";
+            std::ofstream f(p);
+            if (f << j.dump(2)) previewStatus = "Saved " + p; else previewStatus = "Could not write " + p;
+        }
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Load graph...")) {
+        nfdchar_t* out = nullptr;
+        if (NFD_OpenDialog("graph", projectPath.empty() ? nullptr : projectPath.c_str(), &out) == NFD_OKAY) {
+            std::ifstream f(out);
+            nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
+            if (j.is_discarded() || !j.is_object()) previewStatus = std::string("Not a graph: ") + out;
+            else { deserializeGraph(j); fitView(); markDirty(); }
+            free(out);
+        }
+    }
 
     ImGui::SameLine();
     if (ImGui::Button("Add")) ImGui::OpenPopup("add_node_menu");
@@ -805,9 +561,9 @@ void NodeGraphEditorPanel::renderToolbar() {
     ImGui::SetNextItemWidth(60);
     ImGui::InputInt("Seed", &treeSeed);
     ImGui::SameLine();
-    if (ImGui::Button("Árbol (corteza)")) createTreeGraph(false);
+    if (ImGui::Button("Tree (bark)")) createTreeGraph(false);
     ImGui::SameLine();
-    if (ImGui::Button("Árbol (copa)")) createTreeGraph(true);
+    if (ImGui::Button("Tree (crown)")) createTreeGraph(true);
 
     if (!previewStatus.empty()) {
         ImGui::SameLine();
@@ -993,6 +749,34 @@ void NodeGraphEditorPanel::renderNode(ImDrawList* dl, GNode& n) {
         int pid = n.id * 131 + 7;
         bool changed = false;
         for (const auto& p : info->params) {
+            if (p.kind == P_RAMP_RGB) {
+                if (!n.params.contains(p.key) || !n.params[p.key].is_array()) n.params[p.key] = defaultParams(n.type)[p.key];
+                auto& stops = n.params[p.key];
+                int idx = 0;
+                while (idx < (int)stops.size()) {
+                    auto& s = stops[idx];
+                    if (!s.is_array() || s.size() < 4) { stops.erase(stops.begin() + idx); changed = true; continue; }
+                    float pos = (float)s[0];
+                    float col[3] = { (float)s[1], (float)s[2], (float)s[3] };
+                    ImGui::PushID(pid++);
+                    ImGui::SetCursorScreenPos(ImVec2(x, py));
+                    ImGui::SetNextItemWidth(iw * 0.35f);
+                    if (ImGui::DragFloat("##p", &pos, 0.005f, 0.0f, 1.0f, "%.2f")) { s[0] = pos; changed = true; }
+                    ImGui::SameLine();
+                    if (ImGui::ColorEdit3("##c", col, ImGuiColorEditFlags_NoInputs)) { s[1] = col[0]; s[2] = col[1]; s[3] = col[2]; changed = true; }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("-")) { stops.erase(stops.begin() + idx); changed = true; ImGui::PopID(); continue; }
+                    ImGui::PopID();
+                    idx++;
+                    py += 24;
+                }
+                ImGui::PushID(pid++);
+                ImGui::SetCursorScreenPos(ImVec2(x, py));
+                if (ImGui::SmallButton("+ stop")) { stops.push_back(nlohmann::json::array({ 0.5f, 0.5f, 0.5f, 0.5f })); changed = true; }
+                ImGui::PopID();
+                py += 24;
+                continue;
+            }
             if (p.kind == P_RAMP) {
                 if (!n.params.contains("stops") || !n.params["stops"].is_array()) {
                     n.params["stops"] = nlohmann::json::array({nlohmann::json::array({0.0, 0.0}),
@@ -1210,7 +994,7 @@ void NodeGraphEditorPanel::renderPreview() {
         int n = 0;
         for (const auto& [slot, path] : selectedObject->material->textures)
             if (!path.empty()) ++n;
-        ImGui::TextDisabled("Material: %d/5 slots (Bake para actualizarlo)", n);
+        ImGui::TextDisabled("Material: %d/5 slots (Bake to update it)", n);
     }
     if (!previewStatus.empty()) {
         ImGui::TextColored(ImVec4(1, 0.5f, 0.2f, 1), "%s", previewStatus.c_str());
@@ -1266,35 +1050,11 @@ void NodeGraphEditorPanel::onImGuiRender() {
 bool NodeGraphEditorPanel::buildEngineGraph(Graph& g,
                                             std::map<int, int>& nodeToEngine,
                                             std::vector<SlotLink>& links) {
-    nodeToEngine.clear();
+    std::vector<EngineLink> el;
+    const bool ok = buildEngineGraphFromJson(serializeGraph(), g, nodeToEngine, el);
     links.clear();
-    for (auto& n : nodes) {
-        if (n.type == "output") continue;
-        std::unique_ptr<Node> en = engineNode(n.type, n.params);
-        if (!en) continue;
-        int idx = g.addNode(std::move(en));
-        nodeToEngine[n.id] = idx;
-    }
-    for (const auto& c : connections) {
-        auto itFrom = nodeToEngine.find(c.from);
-        if (itFrom == nodeToEngine.end()) continue;
-        auto itTo = nodeToEngine.find(c.to);
-        if (itTo == nodeToEngine.end()) {
-            // El destino es el Material Output → se registra el link de slot.
-            if (c.toIn >= 0 && c.toIn < 5) {
-                SlotLink l;
-                l.fromEngine = itFrom->second;
-                l.fromOut = c.fromOut;
-                l.toIn = c.toIn;
-                const GNode* fn = findNode(c.from);
-                l.kind = fn ? outputKind(fn->type, c.fromOut) : 0;
-                links.push_back(l);
-            }
-        } else {
-            g.connect(itFrom->second, c.fromOut, itTo->second, c.toIn);
-        }
-    }
-    return g.compile();
+    for (const auto& l : el) { SlotLink s; s.fromEngine = l.fromEngine; s.fromOut = l.fromOut; s.toIn = l.toIn; s.kind = l.kind; links.push_back(s); }
+    return ok;
 }
 
 void NodeGraphEditorPanel::uploadPreview(const Haruka::Tools::ProcGraph::RGBAImage& img,
@@ -1351,7 +1111,8 @@ void NodeGraphEditorPanel::updatePreview() {
         uploadPreview(img, size, size);
     } else {
         int cmap[4] = {0, 0, 0, 0};
-        if (link->kind == 1) { cmap[0] = 0; cmap[1] = 1; cmap[2] = 2; cmap[3] = 3; }
+        if (link->kind == 1) { cmap[0] = 0; cmap[1] = 1; cmap[2] = 2; }
+        cmap[3] = -1;   // opaque (a Vec3's data[3] is 0)
         auto img = Haruka::Tools::ProcGraph::evaluateToRGBA(
             g, link->fromEngine, link->fromOut, size, size, 0, 0, 1, cmap);
         uploadPreview(img, size, size);
@@ -1393,7 +1154,8 @@ void NodeGraphEditorPanel::bakeTextures() {
                 g, l.fromEngine, l.fromOut, bakeSize, bakeSize, 0, 0, 1, 1.0f);
         } else {
             int cmap[4] = {0, 0, 0, 0};
-            if (l.kind == 1) { cmap[0] = 0; cmap[1] = 1; cmap[2] = 2; cmap[3] = 3; }
+            if (l.kind == 1) { cmap[0] = 0; cmap[1] = 1; cmap[2] = 2; }
+            cmap[3] = -1;   // opaque (a Vec3's data[3] is 0)
             img = Haruka::Tools::ProcGraph::evaluateToRGBA(
                 g, l.fromEngine, l.fromOut, bakeSize, bakeSize, 0, 0, 1, cmap);
         }

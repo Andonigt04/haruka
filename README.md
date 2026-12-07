@@ -46,6 +46,7 @@ flowchart TB
 | **Remote backend** | `src/backends/remote/` → `remote_backend.so` | Talks to an engine in another process over a Unix socket: a length-prefixed JSON frame, then optional raw binary (for example viewport pixels) |
 | **Mock engine** | `tools/mock_engine/` | A simulated engine that implements the whole remote protocol, so the editor can be tested without any engine installed |
 | **Plugins** | `src/plugins/haruka_editor_plugin.h`, `plugins/example_panel/` | A `.so` exporting C symbols. In `init` it registers panels with `host->registerPanel` |
+| **Plans** | `src/plans/` | The "Plans" panel: 2D architect-style plans (`.plan`, JSON) with levels, materials (colour, hatch, texture: a PNG or a `.graph` the engine bakes, tiled at its size on the ground; View → Textures turns them on and off, also in the PDF), walls with openings, outlines, points, texts, dimensions, background images (a map or a scanned plan to trace over; embedded in the PDF) and references to other plans (a house in a city, a city in a map: small on screen → its `.preview.png`, written on save; large or in the PDF → vector; double click enters it); a template library (a folder of plans, `<project>/templates` or one you choose, subfolders = categories: click or drag one to place it as a reference, double click edits it and every placement follows, Edit → Make template from selection turns the selection into a template and a reference to it); exports to scaled vector PDF, and to 3D (File → Export to 3D…: one `.glb` per object — walls raised and cut by their openings with sill and lintel, outlines as prisms or floors, pieces by views — a level can be a front or side view instead of a plan, and outlines with the same name in plan, front and side are one solid whose section fits both views at every height (no plan section = turned/round) —, each template once with all its levels, shared by its placements — plus `scene.json` with where each one goes and `scene.glb` with everything; glTF axes: y up, north = −Z). Core, no engine needed. Tests: `haruka_plan_tests [dir]` |
 | **Engine SDK** | `src/engine_sdk.h` | Finds an engine at runtime through its `haruka-engine.json` descriptor, so an installed editor does not depend on paths from the build machine |
 
 ### One ImGui for everyone
@@ -89,8 +90,10 @@ CMake options:
 | `HARUKA_EDITOR_NO_BACKEND=1` | Start without a backend |
 | `HARUKA_EDITOR_PLUGINS=<dir:dir>` | Plugin directories searched before the defaults (`bin/plugins/`, `~/.local/share/haruka-editor/plugins/`, the engine's) |
 | `HARUKA_EDITOR_PROJECT=<dir>` | Open this project and its default document at startup |
-| `HARUKA_EDITOR_OPEN=<panel,...>` | Open these panels at startup (by registry key) |
+| `HARUKA_EDITOR_OPEN=<panel,...>` | Open these panels at startup (by registry key), on top of the ones `imgui.ini` remembers |
 | `HARUKA_EDITOR_QUIT_AFTER=<seconds>` | Quit after N seconds (for automated runs) |
+| `HARUKA_EDITOR_FILE=<file>` | Open this file at startup, as a double click would (for example a `.plan`) |
+| `HARUKA_EDITOR_SCREENSHOT=<file.ppm>` | With `QUIT_AFTER`: save the last frame before quitting |
 
 Running without a window, for example in automated checks:
 
@@ -98,7 +101,7 @@ Running without a window, for example in automated checks:
 SDL_VIDEODRIVER=offscreen HARUKA_EDITOR_QUIT_AFTER=6 XDG_CONFIG_HOME="$(mktemp -d)" ./build/bin/HarukaEditor
 ```
 
-The resulting `imgui.ini` shows which windows were drawn.
+The resulting `imgui.ini` shows which windows were drawn. Its `[HarukaPanels][State]` section remembers which panels (the View menu) were open, one `id=0|1` per line.
 
 ---
 

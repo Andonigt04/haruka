@@ -104,6 +104,14 @@ public:
     virtual bool isPlaying() const { return false; }
     virtual void enterPlay() {}
     virtual void exitPlay() {}
+
+    // ── Textures (v3) ────────────────────────────────────────────────────────────────────────────
+    /// Can the engine bake this file (for example a procedural texture graph) into an image?
+    virtual bool canBakeTexture(const std::string& source) const { (void)source; return false; }
+    /// Bakes `source` into the PNG `outPng`. false (and why in `error`) if it cannot.
+    virtual bool bakeTexture(const std::string& source, const std::string& outPng, std::string* error) {
+        (void)source; (void)outPng; if (error) *error = "this engine cannot bake textures"; return false;
+    }
 };
 
 // ── Backend como librería (.so) ──────────────────────────────────────────────────────────────
@@ -119,7 +127,7 @@ public:
 // std::function): backend y editor tienen que compilarse con el mismo compilador y la misma
 // libstdc++. Subir la versión con CUALQUIER cambio de IEngineBackend o EditorServices: un backend
 // viejo llamaría a métodos virtuales por posiciones de la vtable que ya no son las suyas.
-#define HARUKA_EDITOR_BACKEND_API_VERSION 2   // 2: genericScene()
+#define HARUKA_EDITOR_BACKEND_API_VERSION 3   // 2: genericScene() · 3: canBakeTexture()/bakeTexture()
 #define HARUKA_EDITOR_BACKEND_API_SYMBOL    "haruka_editor_backend_api"
 #define HARUKA_EDITOR_BACKEND_CREATE_SYMBOL "haruka_editor_backend_create"
 

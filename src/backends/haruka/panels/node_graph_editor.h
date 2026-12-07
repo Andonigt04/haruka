@@ -23,6 +23,9 @@ namespace Haruka { namespace Renderer { class RenderTarget; } }
  * `obj->properties["materialGraph"]` y se evalúa con el ProcGraph del motor
  * (Perlin, Voronoi, FBM, math, ramps…) para preview y bake a PNG.
  */
+// bakeTextureGraphFile (a `.graph` file's albedo to a PNG) lives in graph_engine.h.
+#include "graph_engine.h"
+
 class NodeGraphEditorPanel {
 public:
     NodeGraphEditorPanel();

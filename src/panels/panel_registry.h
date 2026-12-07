@@ -2,6 +2,7 @@
 
 #include <deque>
 #include <functional>
+#include <map>
 #include <string>
 
 /**
@@ -72,10 +73,18 @@ public:
     /// Abre los paneles de una lista "world,prefab" (ids separados por comas o espacios).
     void openFromList(const std::string& list);
 
+    /// Remembers which panels are open in imgui.ini ([HarukaPanels][State], one "id=0|1" per line).
+    /// Call once after ImGui::CreateContext and before the .ini is loaded.
+    void installIniHandler();
+
     void projectChanged(const std::string& root);
     /// Primero TODAS las selecciones y después la escena, en orden de registro.
     void sceneChanged(void* scene);
 
 private:
     std::deque<PanelEntry> entries;
+    /// What the .ini says, also for panels not registered (yet): a plugin loaded later gets its state back.
+    std::map<std::string, bool> savedOpen;
+    /// The open state the .ini knows about: a change marks the .ini dirty so ImGui writes it.
+    std::map<std::string, bool> lastOpen;
 };

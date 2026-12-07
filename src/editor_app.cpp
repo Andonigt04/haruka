@@ -20,6 +20,22 @@
 #include <unistd.h>
 #include <vector>
 
+namespace {
+// The plans panel tiles textures with this sampler (ImGui's own clamps). Made on first use, with the context current;
+// the panel switches back with ImDrawCallback_ResetRenderState, which binds ImGui's sampler again.
+GLuint planRepeatSampler = 0;
+void planRepeatSamplerOn(const ImDrawList*, const ImDrawCmd*) {
+    if (!planRepeatSampler) {
+        glGenSamplers(1, &planRepeatSampler);
+        glSamplerParameteri(planRepeatSampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glSamplerParameteri(planRepeatSampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glSamplerParameteri(planRepeatSampler, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glSamplerParameteri(planRepeatSampler, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    }
+    glBindSampler(0, planRepeatSampler);
+}
+} // namespace
+
 // Paralelismo de compilación ACOTADO POR RAM, igual que el build.sh del juego: cada g++ de
 // este proyecto pide ~0.4-0.5 GB de pico, así que `-j$(nproc)` lanza todos los trabajos a la
 // vez y el build tira de swap. Se calcula desde MemAvailable (lo que el kernel puede reclamar
@@ -107,6 +123,9 @@ void EditorApplication::init() {
         }
     }
 
+    panels.installIniHandler();
+    planPanel.installIniHandler();   // the template library folder
+
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
@@ -142,7 +161,7 @@ void EditorApplication::init() {
         services.markDirty = [this]() { sceneDirty = true; };
         services.requestOpenDocument = [this](const std::string& path) { openDocument(path); };
         if (!backend->init(services)) {
-            std::cerr << "[Editor] el backend '" << backend->name() << "' no arranco: sigo sin motor" << std::endl;
+            std::cerr << "[Editor] backend '" << backend->name() << "' failed to start: continuing without an engine" << std::endl;
             backend->shutdown();
             backend.reset();
         } else {
@@ -161,6 +180,10 @@ void EditorApplication::init() {
     plugins.scan(PluginManager::defaultSearchDirs(EngineSdk::current().editorPluginsDir));
     syncPanelsToProject();
 
+    // The .ini now, with every panel registered: it brings back which ones were open, and the
+    // HARUKA_EDITOR_OPEN list below still wins over it.
+    if (io.IniFilename) ImGui::LoadIniSettingsFromDisk(io.IniFilename);
+
     if (backend) currentFile.path = backend->untitledDocument();
     currentFile.name = "Untitled";
 
@@ -176,17 +199,39 @@ void EditorApplication::init() {
         const std::string root(pr);
         openProject(root);
         if (const std::string doc = backend->defaultDocument(root); !doc.empty()) loadFile(doc);
-        std::cout << "[Editor] proyecto abierto sin manos: " << root << std::endl;
+        std::cout << "[Editor] project opened headless: " << root << std::endl;
     }
     if (const char* op = std::getenv("HARUKA_EDITOR_OPEN"); op && *op) panels.openFromList(op);
     if (const char* q = std::getenv("HARUKA_EDITOR_QUIT_AFTER")) autoQuitAt = std::atof(q);
+    //   HARUKA_EDITOR_FILE=<fichero>       lo abre como si se le diera doble clic (p. ej. un .plano)
+    //   HARUKA_EDITOR_SCREENSHOT=<f.ppm>   con QUIT_AFTER: guarda el último frame (PPM) antes de cerrar
+    if (const char* f = std::getenv("HARUKA_EDITOR_FILE"); f && *f) openDocument(f);
+    if (const char* s = std::getenv("HARUKA_EDITOR_SCREENSHOT"); s && *s) screenshotPath = s;
 }
 
 void EditorApplication::registerCorePanelsBefore() {
-    PanelEntry e{"browser", "Project Browser", 0, true};
-    e.draw = [this] { projectBrowserPanel.onImGuiRender(); };
-    e.onProjectChanged = [this](const std::string& root) { projectBrowserPanel.setProjectRoot(root); };
-    panels.add(std::move(e));
+    {
+        PanelEntry e{"browser", "Project Browser", 0, true};
+        e.draw = [this] { projectBrowserPanel.onImGuiRender(); };
+        e.onProjectChanged = [this](const std::string& root) { projectBrowserPanel.setProjectRoot(root); };
+        panels.add(std::move(e));
+    }
+    {
+        // Los planos no tocan la escena: se editan también en play mode.
+        PanelEntry e{"plans", "Plans", 1, false, false};
+        e.draw = [this] { planPanel.draw(); };
+        e.onProjectChanged = [this](const std::string& root) { planPanel.setProjectRoot(root); };
+        panels.add(std::move(e));
+        // Textures of plan materials: tiled with a REPEAT sampler (the panel has no GL), and baked by the engine
+        // when they are not PNGs (a .graph). `backend` is read when called: it is loaded after this.
+        planPanel.setRepeatSampler(&planRepeatSamplerOn, nullptr);
+        planPanel.setTextureBaker(
+            [this](const std::string& src) { return backend && backend->canBakeTexture(src); },
+            [this](const std::string& src, const std::string& png, std::string* err) {
+                if (!backend) { if (err) *err = "no engine"; return false; }
+                return backend->bakeTexture(src, png, err);
+            });
+    }
 }
 
 void EditorApplication::registerGenericScenePanels() {
@@ -254,6 +299,7 @@ void EditorApplication::shutdown() {
     plugins.unloadAll();
     if (backend) backend->shutdown();
 
+    if (planRepeatSampler) { glDeleteSamplers(1, &planRepeatSampler); planRepeatSampler = 0; }
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
@@ -338,6 +384,20 @@ void EditorApplication::render() {
         SDL_GL_MakeCurrent(backup_current_context, SDL_GL_GetCurrentContext());
     }
 
+    // La captura de las pruebas sin manos: el último frame antes del cierre automático.
+    if (!screenshotPath.empty() && autoQuitAt > 0.0 && SDL_GetTicks() / 1000.0 >= autoQuitAt) {
+        std::vector<unsigned char> px((size_t)display_w * display_h * 3);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, display_w, display_h, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+        if (FILE* f = std::fopen(screenshotPath.c_str(), "wb")) {
+            std::fprintf(f, "P6\n%d %d\n255\n", display_w, display_h);
+            for (int y = display_h - 1; y >= 0; --y) std::fwrite(px.data() + (size_t)y * display_w * 3, 1, (size_t)display_w * 3, f);
+            std::fclose(f);
+            std::cout << "[Editor] screenshot: " << screenshotPath << std::endl;
+        }
+        screenshotPath.clear();
+    }
     SDL_GL_SwapWindow(window);
 }
 
@@ -395,8 +455,8 @@ void EditorApplication::renderUI() {
         // Unsaved changes popup
         if (showUnsavedChangesPopup) ImGui::OpenPopup("Unsaved Changes");
         if (ImGui::BeginPopupModal("Unsaved Changes", &showUnsavedChangesPopup, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::Text("Hay cambios sin guardar.");
-            if (ImGui::Button("Guardar y continuar")) {
+            ImGui::Text("There are unsaved changes.");
+            if (ImGui::Button("Save and continue")) {
                 if (!currentFile.path.empty()) saveFile(currentFile.path);
                 if (!pendingSceneToLoad.empty()) loadFile(pendingSceneToLoad);
                 pendingSceneToLoad.clear();
@@ -404,14 +464,14 @@ void EditorApplication::renderUI() {
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Descartar")) {
+            if (ImGui::Button("Discard")) {
                 if (!pendingSceneToLoad.empty()) loadFile(pendingSceneToLoad);
                 pendingSceneToLoad.clear();
                 showUnsavedChangesPopup = false;
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Cancelar")) {
+            if (ImGui::Button("Cancel")) {
                 pendingSceneToLoad.clear();
                 showUnsavedChangesPopup = false;
                 ImGui::CloseCurrentPopup();
@@ -438,7 +498,7 @@ void EditorApplication::renderUI() {
             ImGui::EndPopup();
         }
     } catch (const std::exception& e) {
-        std::cerr << "[Editor] renderUI lanzo: " << e.what() << std::endl;
+        std::cerr << "[Editor] renderUI threw: " << e.what() << std::endl;
     }
 }
 
@@ -450,7 +510,7 @@ void EditorApplication::syncPanelsToProject() {
 
 void EditorApplication::openProject(const std::string& root) {
     if (!backend) {
-        std::cerr << "✗ Sin backend de motor: no se puede abrir un proyecto" << std::endl;
+        std::cerr << "✗ No engine backend: cannot open a project" << std::endl;
         return;
     }
     const bool ok = backend->openProject(root);
@@ -458,7 +518,7 @@ void EditorApplication::openProject(const std::string& root) {
     // último que se añadiera (le pasó al de prefabricados).
     syncPanelsToProject();
     if (ok) std::cout << "Project loaded: " << root << std::endl;
-    else    std::cerr << "⚠ El motor no reconoce " << root << " como proyecto (se abre la carpeta igualmente)" << std::endl;
+    else    std::cerr << "⚠ The engine does not recognise " << root << " as a project (opening the folder anyway)" << std::endl;
 }
 
 void EditorApplication::createNewProject(const std::string& name, const std::string& basePath) {
@@ -467,7 +527,7 @@ void EditorApplication::createNewProject(const std::string& name, const std::str
         return;
     }
     if (!backend) {
-        std::cerr << "✗ Sin backend de motor: no se puede crear un proyecto" << std::endl;
+        std::cerr << "✗ No engine backend: cannot create a project" << std::endl;
         return;
     }
 
@@ -484,8 +544,8 @@ void EditorApplication::createNewProject(const std::string& name, const std::str
             // Sin motor (o motor sin template) el proyecto sale SIN CMakeLists ni build.sh, o
             // sea que no compila: se avisa aquí, con la lista de rutas miradas, en vez de dejar
             // que el usuario lo descubra al pulsar "Compilar".
-            std::cerr << "⚠ Sin template de motor: el proyecto se crea vacio y no compilara.\n"
-                      << "  Motores buscados en:\n" << EngineSdk::searchPathsDescription();
+            std::cerr << "⚠ No engine template: the project is created empty and will not build.\n"
+                      << "  Engines searched in:\n" << EngineSdk::searchPathsDescription();
             std::filesystem::create_directories(projectPath + "/scripts");
             std::filesystem::create_directories(projectPath + "/scenes");
             std::filesystem::create_directories(projectPath + "/assets");
@@ -563,7 +623,7 @@ void EditorApplication::compileProject() {
     const int result = system(compileCmd.c_str());
 
     if (result == 0) std::cout << "✓ Project compiled successfully" << std::endl;
-    else             std::cerr << "✗ Project compilation failed (codigo " << result << ")" << std::endl;
+    else             std::cerr << "✗ Project compilation failed (code " << result << ")" << std::endl;
 
     isProjectCompiling = false;
 }
@@ -571,6 +631,12 @@ void EditorApplication::compileProject() {
 // ── Documentos ────────────────────────────────────────────────────────────────────────────────
 
 void EditorApplication::openDocument(const std::string& path) {
+    // Un plano no es un documento del motor: lo abre su panel (sin backend, sin tocar la escena abierta).
+    if (PlanPanel::isPlanFile(path)) {
+        if (planPanel.open(path))
+            if (bool* open = panels.openFlag("plans")) *open = true;
+        return;
+    }
     if (sceneDirty) {
         pendingSceneToLoad = path;
         showUnsavedChangesPopup = true;

@@ -110,9 +110,9 @@ void PrefabPanel::expandEntry(Haruka::Core::Scene::SceneManager& scene, const Ha
     const Haruka::Game::Prefab::Prefab* base = basePrefab(entry.prefabName);
     if (!base) {
         // Sin esto, "no se ve" y "el fichero del montaje no está donde creo" son el mismo síntoma.
-        std::cout << "[Prefab] NO se pudo cargar "
+        std::cout << "[Prefab] could NOT load "
                   << m_projectPath << "/assets/data/prefabs/" << entry.prefabName << ".{json,glb,gltf}"
-                  << " — la entrada queda vacía" << std::endl;
+                  << " - the entry stays empty" << std::endl;
         return;
     }
     Haruka::Game::Prefab::Prefab pf = *base;
@@ -129,8 +129,8 @@ void PrefabPanel::expandEntry(Haruka::Core::Scene::SceneManager& scene, const Ha
     Haruka::Game::Prefab::applyPrefabEdits(pf, entry.prefabEdits);
     // `pf` ya no sirve para recorrer (le faltan piezas): se usa sólo para leer las poses cambiadas.
     size_t k = 0;
-    int puestas = 0;
-    std::shared_ptr<Haruka::Core::Scene::SceneObject> primera;
+    int placed = 0;
+    std::shared_ptr<Haruka::Core::Scene::SceneObject> first;
     for (size_t i = 0; i < base->pieces.size(); ++i) {
         if (gone[i]) continue;
         const Haruka::Game::Prefab::PrefabPiece& pc = pf.pieces[k++];
@@ -195,23 +195,23 @@ void PrefabPanel::expandEntry(Haruka::Core::Scene::SceneManager& scene, const Ha
             objs[myIdx]->parentIndex = entryIdx;
             objs[entryIdx]->childrenIndices.push_back(myIdx);
         }
-        ++puestas;
-        if (puestas == 1) primera = obj;
+        ++placed;
+        if (placed == 1) first = obj;
     }
 
     // ── QUÉ SE HA PUESTO, DE VERDAD ─────────────────────────────────────────────────────────────
     // "No se ve" tiene media docena de causas con el mismo aspecto: no se creó ninguna pieza, se
     // crearon sin malla, se crearon lejísimos, o se crearon del tamaño equivocado. Esta línea las
     // separa sin tener que adivinar — y va a la consola del editor, que captura stdout.
-    std::cout << "[Prefab] " << entry.prefabName << ": " << puestas << " piezas de "
-              << base->pieces.size() << " · entrada en ("
+    std::cout << "[Prefab] " << entry.prefabName << ": " << placed << " pieces of "
+              << base->pieces.size() << " · entry at ("
               << entry.position.x << ", " << entry.position.y << ", " << entry.position.z << ")";
-    if (primera) {
-        std::cout << " · 1a pieza en (" << primera->position.x << ", " << primera->position.y
-                  << ", " << primera->position.z << ") con "
-                  << (primera->meshRenderer ? primera->meshRenderer->getResidentVertexCount() : -1)
-                  << " vertices · residente "
-                  << (primera->meshRenderer && primera->meshRenderer->isResident() ? "SI" : "NO");
+    if (first) {
+        std::cout << " · 1st piece at (" << first->position.x << ", " << first->position.y
+                  << ", " << first->position.z << ") with "
+                  << (first->meshRenderer ? first->meshRenderer->getResidentVertexCount() : -1)
+                  << " vertices · resident "
+                  << (first->meshRenderer && first->meshRenderer->isResident() ? "YES" : "NO");
     }
     std::cout << std::endl;
 }
@@ -250,7 +250,7 @@ void PrefabPanel::syncEditsFromScene() {
         Haruka::Core::Scene::SceneObject& entry = *eo;
         const glm::dquat entryRot = entry.useOrientation ? entry.orientation : glm::dquat(entry.rotation);
         const glm::dquat invRot   = glm::inverse(entryRot);
-        auto& mias = vivas[entry.uid];
+        auto& mine = vivas[entry.uid];
 
         // ── MOVER LA ENTRADA MUEVE EL MONTAJE ENTERO ────────────────────────────────────────────
         //
@@ -270,7 +270,7 @@ void PrefabPanel::syncEditsFromScene() {
             const bool movida = glm::length(dPos) > 1.0e-9 ||
                                 1.0 - std::abs(glm::dot(entryRot, last.rot)) > 1.0e-12;
             if (movida) {
-                for (auto& kv : mias) {
+                for (auto& kv : mine) {
                     Haruka::Core::Scene::SceneObject& po = const_cast<Haruka::Core::Scene::SceneObject&>(*kv.second);
                     const glm::dvec3 rel = glm::dvec3(po.position) - last.pos;
                     po.position = last.pos + dPos + dRot * rel;   // gira alrededor de la entrada
@@ -290,63 +290,63 @@ void PrefabPanel::syncEditsFromScene() {
         // el item no resuelve). Sin esta guarda, abrir una escena en el proyecto equivocado y
         // guardarla escribiría `removed` en LAS 870 PIEZAS — el montaje quedaría vacío para siempre
         // y sin un solo error por delante.
-        if (mias.empty() && !base->pieces.empty()) continue;
+        if (mine.empty() && !base->pieces.empty()) continue;
 
-        std::vector<Haruka::Game::Prefab::PrefabEdit> nuevos;
+        std::vector<Haruka::Game::Prefab::PrefabEdit> edits;
         for (size_t i = 0; i < base->pieces.size(); ++i) {
             const Haruka::Game::Prefab::PrefabPiece& pc = base->pieces[i];
-            auto it = mias.find((int)i);
-            if (it == mias.end()) {
+            auto it = mine.find((int)i);
+            if (it == mine.end()) {
                 // No está en la escena. Si la entrada ya no se ha expandido nunca, no es que falte:
                 // es que no se ha puesto. Sólo cuenta como rota si el conjunto SÍ está expandido.
                 if (entry.prefabExpanded) {
                     Haruka::Game::Prefab::PrefabEdit e; e.index = (int)i; e.removed = true;
-                    nuevos.push_back(e);
+                    edits.push_back(e);
                 }
                 continue;
             }
             const Haruka::Core::Scene::SceneObject& po = *it->second;
             // La pose que le TOCARÍA si no la hubiera tocado nadie.
-            const glm::dvec3 espPos = entry.position + entryRot * pc.pos;
-            const glm::dquat espRot = entryRot * pc.rot;
+            const glm::dvec3 expectedPos = entry.position + entryRot * pc.pos;
+            const glm::dquat expectedRot = entryRot * pc.rot;
             const glm::dquat curRot = po.useOrientation ? po.orientation : glm::dquat(po.rotation);
 
             Haruka::Game::Prefab::PrefabEdit e; e.index = (int)i;
-            if (glm::length(glm::dvec3(po.position) - espPos) > kPosEps) {
+            if (glm::length(glm::dvec3(po.position) - expectedPos) > kPosEps) {
                 e.hasPos = true;
                 // De vuelta al marco del MONTAJE: el fichero no lleva coordenadas de mundo.
                 e.pos = invRot * (glm::dvec3(po.position) - entry.position);
             }
-            if (1.0 - std::abs(glm::dot(curRot, espRot)) > kRotEps) {
+            if (1.0 - std::abs(glm::dot(curRot, expectedRot)) > kRotEps) {
                 e.hasRot = true;
                 e.rot = invRot * curRot;
             }
-            if (e.hasPos || e.hasRot) nuevos.push_back(e);
+            if (e.hasPos || e.hasRot) edits.push_back(e);
         }
 
         // ⚠️ SE CONSERVAN LOS CAMBIOS QUE ESTA PASADA NO PUEDE VER. Una pieza SUSTITUIDA (`item`) no
         // deja rastro en la pose, así que recalcular la lista a pelo la borraría en silencio. Se
         // arrastran los `item` de los que ya había para los índices que siguen vivos.
-        for (const Haruka::Game::Prefab::PrefabEdit& viejo : entry.prefabEdits) {
-            if (viejo.item.empty()) continue;
-            auto it = std::find_if(nuevos.begin(), nuevos.end(),
-                                   [&](const Haruka::Game::Prefab::PrefabEdit& n) { return n.index == viejo.index; });
-            if (it != nuevos.end()) it->item = viejo.item;
-            else if (mias.count(viejo.index)) nuevos.push_back(viejo);
+        for (const Haruka::Game::Prefab::PrefabEdit& old : entry.prefabEdits) {
+            if (old.item.empty()) continue;
+            auto it = std::find_if(edits.begin(), edits.end(),
+                                   [&](const Haruka::Game::Prefab::PrefabEdit& n) { return n.index == old.index; });
+            if (it != edits.end()) it->item = old.item;
+            else if (mine.count(old.index)) edits.push_back(old);
         }
 
         // ¿Ha cambiado algo de verdad? Si no, no se toca nada: marcar la escena como sucia cada
         // frame haría que el editor pidiera guardar sin que nadie hubiera hecho nada.
-        auto igual = [](const Haruka::Game::Prefab::PrefabEdit& a, const Haruka::Game::Prefab::PrefabEdit& b) {
+        auto sameEdit = [](const Haruka::Game::Prefab::PrefabEdit& a, const Haruka::Game::Prefab::PrefabEdit& b) {
             return a.index == b.index && a.removed == b.removed && a.item == b.item
                 && a.hasPos == b.hasPos && a.hasRot == b.hasRot
                 && (!a.hasPos || glm::length(a.pos - b.pos) < 1.0e-9)
                 && (!a.hasRot || 1.0 - std::abs(glm::dot(a.rot, b.rot)) < 1.0e-12);
         };
-        bool distinto = nuevos.size() != entry.prefabEdits.size();
-        for (size_t i = 0; !distinto && i < nuevos.size(); ++i)
-            distinto = !igual(nuevos[i], entry.prefabEdits[i]);
-        if (distinto) { entry.prefabEdits = std::move(nuevos); changed = true; }
+        bool differs = edits.size() != entry.prefabEdits.size();
+        for (size_t i = 0; !differs && i < edits.size(); ++i)
+            differs = !sameEdit(edits[i], entry.prefabEdits[i]);
+        if (differs) { entry.prefabEdits = std::move(edits); changed = true; }
     }
 
     if (changed && m_onChanged) m_onChanged();
@@ -362,11 +362,11 @@ void PrefabPanel::onImGuiRender() {
     // ── COLOCAR: UNA ENTRADA, NO N OBJETOS ──────────────────────────────────────────────────────
     // La ventana del panel ya se cerró (el del motor hace su `End`), así que esto va en la suya.
     if (m_scene && panel.isOpen()) {
-        if (ImGui::Begin("Prefabricado · escena")) {
-            ImGui::TextWrapped("Colocar mete UNA entrada en la escena. Las piezas las pone el "
-                               "expansor y no se guardan: el fichero de escena queda con una línea "
-                               "por montaje, no con una por pieza.");
-            if (ImGui::Button("Colocar en la escena")) {
+        if (ImGui::Begin("Prefab · scene")) {
+            ImGui::TextWrapped("Place adds ONE entry to the scene. The pieces are added by the "
+                               "expander and are not saved: the scene file keeps one line "
+                               "per assembly, not one per piece.");
+            if (ImGui::Button("Place in scene")) {
                 // ── DELANTE DE LA CÁMARA, NO EN EL ORIGEN DEL MUNDO ─────────────────────────────
                 //
                 // ⚠️ Colocaba en (0,0,0) y con un planeta cargado eso es el CENTRO DEL PLANETA: el
@@ -378,16 +378,16 @@ void PrefabPanel::onImGuiRender() {
                 // y un casco de 40 no se encuadran a la misma distancia, y a 10 m de un barco lo que
                 // ves es una plancha.
                 glm::dvec3 pos = panel.origin();
-                double radio = 1.0;
+                double radius = 1.0;
                 if (const Haruka::Game::Prefab::Prefab* base = basePrefab(panel.openName()))
                     for (const Haruka::Game::Prefab::PrefabPiece& pc : base->pieces)
-                        radio = std::max(radio, glm::length(pc.pos));
+                        radius = std::max(radius, glm::length(pc.pos));
                 if (Haruka::Core::Application* app = Haruka::Renderer::MotorInstance::getInstance().getApplication())
                     if (Haruka::Core::Camera* cam = app->getCamera())
                         pos = glm::dvec3(cam->position)
-                            + glm::dvec3(cam->getFront()) * std::max(radio * 3.0, 5.0);
+                            + glm::dvec3(cam->getFront()) * std::max(radius * 3.0, 5.0);
 
-                std::cout << "[Prefab] colocar '" << panel.openName() << "' radio " << radio
+                std::cout << "[Prefab] place '" << panel.openName() << "' radius " << radius
                           << " m -> (" << pos.x << ", " << pos.y << ", " << pos.z << ")" << std::endl;
                 auto entry = std::make_shared<Haruka::Core::Scene::SceneObject>();
                 entry->name = panel.openName() + "_" +

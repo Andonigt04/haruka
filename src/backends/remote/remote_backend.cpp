@@ -53,11 +53,11 @@ public:
             ok = client.launch(exe, err);
         }
         if (!ok) {
-            std::cerr << "[remote] sin motor: " << err << std::endl;
+            std::cerr << "[remote] no engine: " << err << std::endl;
             return false;
         }
         displayName = "remote:" + client.engineName();
-        std::cout << "[remote] conectado a " << client.engineName() << std::endl;
+        std::cout << "[remote] connected to " << client.engineName() << std::endl;
 
         PanelEntry e{"viewport", "Viewport", 0, true, false};
         e.draw = [this] { drawViewport(); };
@@ -68,13 +68,13 @@ public:
     void shutdown() override {
         if (texture) { glDeleteTextures(1, &texture); texture = 0; }
         client.disconnect();
-        std::cout << "[remote] frames recibidos: " << framesShown << std::endl;
+        std::cout << "[remote] frames received: " << framesShown << std::endl;
     }
 
     void update(float) override {
         if (!client.connected() && !reportedDown) {
             reportedDown = true;
-            std::cerr << "[remote] el motor se ha desconectado: " << client.lastError() << std::endl;
+            std::cerr << "[remote] the engine disconnected: " << client.lastError() << std::endl;
         }
     }
 
@@ -102,7 +102,7 @@ public:
     std::string untitledDocument() const override { return "scenes/untitled.mock.json"; }
     bool saveDocument(const std::string& path) override { return docCall("save", path); }
     bool loadDocument(const std::string& path) override { return docCall("load", path); }
-    std::string documentKind(const std::string&) const override { return "Escena remota"; }
+    std::string documentKind(const std::string&) const override { return "Remote scene"; }
 
     ISceneModel* genericScene() override { return &client; }
 
@@ -126,7 +126,7 @@ private:
         const int w = std::max(1, (int)avail.x), h = std::max(1, (int)avail.y - (client.connected() ? 0 : 20));
 
         if (!client.connected()) {
-            ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.4f, 1), "Motor desconectado: %s", client.lastError().c_str());
+            ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.4f, 1), "Engine disconnected: %s", client.lastError().c_str());
         }
         client.requestFrame(w, h);   // no hace nada si ya hay uno en camino
 
@@ -173,7 +173,7 @@ private:
             }
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) && !ImGui::IsMouseDown(ImGuiMouseButton_Right)) dragged = false;
         } else {
-            ImGui::TextDisabled("Esperando la primera imagen del motor...");
+            ImGui::TextDisabled("Waiting for the engine's first frame...");
         }
         ImGui::End();
     }

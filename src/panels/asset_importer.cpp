@@ -76,7 +76,7 @@ void AssetImporter::onImGuiRender() {
         
         ImGui::Text("Pending Imports: %zu", pendingImports.size());
         for (const auto& asset : pendingImports) {
-            ImGui::Text("  📦 %s (%s)", asset.name.c_str(), asset.type.c_str());
+            ImGui::Text("  [-] %s (%s)", asset.name.c_str(), asset.type.c_str());
         }
         
         if (showImportDialog) {

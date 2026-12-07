@@ -45,7 +45,7 @@ std::vector<std::string> candidateRoots() {
                     roots.emplace_back(it->get<std::string>());
                 }
             } catch (const std::exception& e) {
-                std::cerr << "[EngineSdk] " << cfg << " ilegible: " << e.what() << std::endl;
+                std::cerr << "[EngineSdk] " << cfg << " unreadable: " << e.what() << std::endl;
             }
         }
     }
@@ -119,8 +119,8 @@ void applyDescriptor(EngineSdk& sdk, const fs::path& file) {
     } catch (const std::exception& e) {
         // Descriptor roto: se sigue con los valores por defecto en vez de dejar al editor
         // sin motor. Se avisa porque el motor sí está, pero se ignora lo que declaraba.
-        std::cerr << "[EngineSdk] descriptor invalido en " << file << ": " << e.what()
-                  << " (se usan los valores por defecto)" << std::endl;
+        std::cerr << "[EngineSdk] invalid descriptor in " << file << ": " << e.what()
+                  << " (using defaults)" << std::endl;
     }
 }
 
@@ -147,16 +147,16 @@ EngineSdk locate() {
         sdk.editorPluginsDir = resolveExisting(root, sdk.editorPluginsDir);
         sdk.editorBackend    = resolveExisting(root, sdk.editorBackend);
 
-        std::cout << "[EngineSdk] motor: " << sdk.name
+        std::cout << "[EngineSdk] engine: " << sdk.name
                   << (sdk.version.empty() ? "" : " " + sdk.version)
                   << " @ " << sdk.root
-                  << (sdk.templateDir.empty() ? " (sin template)" : "") << std::endl;
+                  << (sdk.templateDir.empty() ? " (no template)" : "") << std::endl;
         return sdk;
     }
 
-    std::cerr << "[EngineSdk] no se encontro ningun motor. Buscado en:\n"
+    std::cerr << "[EngineSdk] no engine found. Searched in:\n"
               << EngineSdk::searchPathsDescription()
-              << "Crear y compilar proyectos no funcionara hasta que haya uno." << std::endl;
+              << "Creating and building projects will not work until there is one." << std::endl;
     return {};
 }
 
@@ -172,6 +172,6 @@ std::string EngineSdk::searchPathsDescription() {
     for (const std::string& root : candidateRoots()) {
         if (!root.empty()) out += "  - " + root + "\n";
     }
-    if (out.empty()) out = "  (ninguna: define $HARUKA_ENGINE_ROOT)\n";
+    if (out.empty()) out = "  (none: set $HARUKA_ENGINE_ROOT)\n";
     return out;
 }

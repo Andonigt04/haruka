@@ -108,7 +108,7 @@ void ViewportPanel::setCamera(Haruka::Core::Camera* cam) {
     if (camera) {
         Haruka::Renderer::MotorInstance::getInstance().setCamera(camera);
     } else {
-        std::cout << "[ViewportPanel] setCamera: cámara nula, no se registra en MotorInstance" << std::endl;
+        std::cout << "[ViewportPanel] setCamera: null camera, not registered with MotorInstance" << std::endl;
     }
 }
 
@@ -447,11 +447,11 @@ void ViewportPanel::onImGuiRender() {
     ImGui::Begin("Viewport");
 
     // Change viewport mode
-    if (ImGui::RadioButton("Mover", currentGizmoOperation == ImGuizmo::TRANSLATE)) currentGizmoOperation = ImGuizmo::TRANSLATE;
+    if (ImGui::RadioButton("Move", currentGizmoOperation == ImGuizmo::TRANSLATE)) currentGizmoOperation = ImGuizmo::TRANSLATE;
     ImGui::SameLine();
-    if (ImGui::RadioButton("Rotar", currentGizmoOperation == ImGuizmo::ROTATE)) currentGizmoOperation = ImGuizmo::ROTATE;
+    if (ImGui::RadioButton("Rotate", currentGizmoOperation == ImGuizmo::ROTATE)) currentGizmoOperation = ImGuizmo::ROTATE;
     ImGui::SameLine();
-    if (ImGui::RadioButton("Escalar", currentGizmoOperation == ImGuizmo::SCALE)) currentGizmoOperation = ImGuizmo::SCALE;
+    if (ImGui::RadioButton("Scale", currentGizmoOperation == ImGuizmo::SCALE)) currentGizmoOperation = ImGuizmo::SCALE;
 
     if (playMode) {
         ImGui::TextColored(ImVec4(1, 0.2f, 0.2f, 1), "PLAY MODE (editing locked)");
@@ -498,15 +498,15 @@ void ViewportPanel::onImGuiRender() {
     // Las CAPAS DE PROPS se listan después: pintan el ÁREA DE SPAWN de cada capa (dónde
     // instalaría sus objetos: bandas de clima/forma × densityMap).
     {
-        static const char* kBase[] = {"Normal", "Elevación", "Zonas", "Bioma",
-                                      "Temperatura", "Humedad"};
+        static const char* kBase[] = {"Normal", "Elevation", "Zones", "Biome",
+                                      "Temperature", "Humidity"};
         std::vector<std::pair<std::string, int>> items;
         for (int v = 0; v < 6; ++v) items.push_back({kBase[v], v});
-        items.push_back({"Capas (todas)", 6});
+        items.push_back({"Layers (all)", 6});
         if (Haruka::Core::Application* app = Haruka::Renderer::MotorInstance::getInstance().getApplication()) {
             const auto layers = app->getPlanetTerrainLayerNames();
             for (size_t i = 0; i < layers.size(); ++i)
-                items.push_back({"Capa: " + layers[i], 10 + (int)i});
+                items.push_back({"Layer: " + layers[i], 10 + (int)i});
             const auto props = app->getPlanetPropLayerNames();
             for (size_t i = 0; i < props.size(); ++i)
                 items.push_back({"Spawn: " + props[i], 40 + (int)i});
@@ -660,8 +660,8 @@ void ViewportPanel::handleWorldTool() {
             s_last = now;
             glm::dvec3 rayHit; const bool rh = app->worldRaycast(origin, dir, 1.0e9, rayHit);
             ImVec2 sp; const bool pr = projectToScreen(hit, sp);
-            std::printf("[Pick] %s · dist camara %.1f m · depth vs rayo %.2f m · reproyeccion %.1f px (mouse %.0f,%.0f -> %.0f,%.0f) · viewport %dx%d\n",
-                        depthHit ? "depth" : "rayo", glm::length(hit - origin), rh ? glm::length(rayHit - hit) : -1.0,
+            std::printf("[Pick] %s · camera dist %.1f m · depth vs ray %.2f m · reprojection %.1f px (mouse %.0f,%.0f -> %.0f,%.0f) · viewport %dx%d\n",
+                        depthHit ? "depth" : "ray", glm::length(hit - origin), rh ? glm::length(rayHit - hit) : -1.0,
                         pr ? std::hypot(sp.x - mp.x, sp.y - mp.y) : -1.0, mp.x, mp.y, pr ? sp.x : -1.f, pr ? sp.y : -1.f, width, height);
         }
     }
@@ -711,7 +711,7 @@ void ViewportPanel::drawWorldToolIndicator() {
     }
     ImVec2 c;
     if (projectToScreen(ind.center, c)) {
-        const char* label = ind.shape == 3 ? "Cueva nueva" : ind.shape == 4 ? "Isla nueva" : (ind.remove ? "Quitar" : "Añadir");
+        const char* label = ind.shape == 3 ? "New cave" : ind.shape == 4 ? "New island" : (ind.remove ? "Remove" : "Add");
         dl->AddText(ImVec2(c.x + 8, c.y - 20), IM_COL32(255, 255, 255, 255), label);
     }
 }
@@ -779,8 +779,8 @@ void ViewportPanel::focusOnObject(int objectIndex) {
     // A la consola del editor (stdout está capturado por el panel): si un encuadre no hace lo que se
     // espera, lo primero que hay que saber es contra qué tamaño se ha calculado. Sin esto, "el doble
     // clic no hace nada" y "el doble clic me ha metido dentro" son indistinguibles desde fuera.
-    std::cout << "[Focus] " << obj.name << " (" << obj.type << ") radio " << radius
-              << " m · dist " << dist << " m · hijos " << obj.childrenIndices.size() << std::endl;
+    std::cout << "[Focus] " << obj.name << " (" << obj.type << ") radius " << radius
+              << " m · dist " << dist << " m · children " << obj.childrenIndices.size() << std::endl;
 
     // El motor recalcula el near plane por frame desde la altitud, así que encuadrar un planeta
     // desde 16 000 km no rompe la precisión de profundidad.
@@ -979,7 +979,7 @@ void ViewportPanel::drawPlacementIndicator() {
         glm::dvec3 ndc = glm::dvec3(clipC) / clipC.w;
         const float cx = viewportMin.x + (float)((ndc.x * 0.5 + 0.5) * (viewportMax.x - viewportMin.x));
         const float cy = viewportMin.y + (float)((1.0 - (ndc.y * 0.5 + 0.5)) * (viewportMax.y - viewportMin.y));
-        const std::string label = placementLabel.empty() ? "Colocar" : placementLabel;
+        const std::string label = placementLabel.empty() ? "Place" : placementLabel;
         dl->AddText(ImVec2(cx + 8, cy - 20), IM_COL32(255, 255, 255, 255), label.c_str());
     }
 }

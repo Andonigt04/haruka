@@ -35,20 +35,20 @@ std::unique_ptr<IEngineBackend> BackendLoader::loadFile(const std::string& path,
     void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (!h) {
         const char* e = dlerror();
-        error = e ? e : "dlopen fallo";
+        error = e ? e : "dlopen failed";
         return nullptr;
     }
     const auto* api = static_cast<const int*>(dlsym(h, HARUKA_EDITOR_BACKEND_API_SYMBOL));
     auto create = reinterpret_cast<HarukaEditorBackendCreateFn>(dlsym(h, HARUKA_EDITOR_BACKEND_CREATE_SYMBOL));
     if (!api || !create) {
-        error = std::string("no es un backend del editor (falta ") +
+        error = std::string("not an editor backend (missing ") +
                 (!api ? HARUKA_EDITOR_BACKEND_API_SYMBOL : HARUKA_EDITOR_BACKEND_CREATE_SYMBOL) + ")";
         dlclose(h);
         return nullptr;
     }
     if (*api != HARUKA_EDITOR_BACKEND_API_VERSION) {
         // Antes de llamar a NADA: con otra versión, las posiciones de la vtable no son las nuestras.
-        error = "contrato de backend v" + std::to_string(*api) + ", el editor es v" +
+        error = "backend contract v" + std::to_string(*api) + ", the editor is v" +
                 std::to_string(HARUKA_EDITOR_BACKEND_API_VERSION);
         dlclose(h);
         return nullptr;
@@ -60,10 +60,10 @@ std::unique_ptr<IEngineBackend> BackendLoader::loadFile(const std::string& path,
     try {
         b = create(&abi, msg, sizeof msg);
     } catch (const std::exception& e) {
-        error = std::string("create lanzo: ") + e.what();
+        error = std::string("create threw: ") + e.what();
     }
     if (!b) {
-        if (error.empty()) error = msg[0] ? msg : "create devolvio nullptr";
+        if (error.empty()) error = msg[0] ? msg : "create returned nullptr";
         dlclose(h);
         return nullptr;
     }
@@ -74,7 +74,7 @@ std::unique_ptr<IEngineBackend> BackendLoader::loadFile(const std::string& path,
 std::unique_ptr<IEngineBackend> BackendLoader::load(const std::string& engineBackend) {
     tried.clear();
     if (const char* nb = std::getenv("HARUKA_EDITOR_NO_BACKEND"); nb && nb[0] == '1') {
-        std::cout << "[Backend] HARUKA_EDITOR_NO_BACKEND=1: editor sin motor" << std::endl;
+        std::cout << "[Backend] HARUKA_EDITOR_NO_BACKEND=1: editor without an engine" << std::endl;
         return nullptr;
     }
     for (const auto& path : candidates(engineBackend)) {
@@ -87,6 +87,6 @@ std::unique_ptr<IEngineBackend> BackendLoader::load(const std::string& engineBac
         }
         std::cerr << "[Backend] " << path << ": " << error << std::endl;
     }
-    std::cerr << "[Backend] ninguno cargado: editor sin motor (solo paneles genericos)" << std::endl;
+    std::cerr << "[Backend] none loaded: editor without an engine (generic panels only)" << std::endl;
     return nullptr;
 }

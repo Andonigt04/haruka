@@ -196,24 +196,24 @@ void HarukaBackend::runWorldTestOnce() {
                     const glm::dvec3 up = mouths[0];
                     const glm::dvec3 ref = std::abs(up.y) < 0.99 ? glm::dvec3(0, 1, 0) : glm::dvec3(1, 0, 0);
                     const glm::dvec3 e1 = glm::normalize(glm::cross(ref, up));
-                    const size_t antes = currentScene->getObjects().size();
+                    const size_t objectsBefore = currentScene->getObjects().size();
                     wp.setAssetDir("");   // el test no deja PNG en el proyecto
                     wp.setTool(Haruka::Tools::WorldEditPanel::Tool::PlaceCave);
                     wp.press(tp->position() + glm::normalize(up + e1 * (3000.0 / tp->radius())) * tp->radius());
                     wp.setTool(Haruka::Tools::WorldEditPanel::Tool::Brush);
-                    const glm::dvec3 suelo = tp->position() + up * (tp->radius() + (double)w->elevAt(up));
-                    const float antesCampo = w->density(suelo - tp->position() - up * 3.0);
-                    wp.press(suelo + e1 * 60.0);
+                    const glm::dvec3 ground = tp->position() + up * (tp->radius() + (double)w->elevAt(up));
+                    const float fieldBefore = w->density(ground - tp->position() - up * 3.0);
+                    wp.press(ground + e1 * 60.0);
                     wp.release();
-                    const float despues = w->density(suelo + e1 * 60.0 - tp->position() - up * 3.0);
+                    const float fieldAfter = w->density(ground + e1 * 60.0 - tp->position() - up * 3.0);
                     wp.setTool(Haruka::Tools::WorldEditPanel::Tool::None);
-                    std::string tipos;
-                    for (const auto& o : currentScene->getObjects()) if (o.type == "Cave" || o.type == "Island") tipos += o.type + ":" + o.name + " ";
-                    std::printf("[WorldTest] objetos %zu -> %zu · %s· campo a 3 m bajo el suelo: lejos %+.2f, en el trazo %+.2f · deshacer %zu · sucia=%d\n",
-                                antes, currentScene->getObjects().size(), tipos.c_str(), antesCampo, despues, w->undoCount(), markedDirty ? 1 : 0);
+                    std::string types;
+                    for (const auto& o : currentScene->getObjects()) if (o.type == "Cave" || o.type == "Island") types += o.type + ":" + o.name + " ";
+                    std::printf("[WorldTest] objects %zu -> %zu · %s· field 3 m below ground: far %+.2f, on the stroke %+.2f · undo %zu · dirty=%d\n",
+                                objectsBefore, currentScene->getObjects().size(), types.c_str(), fieldBefore, fieldAfter, w->undoCount(), markedDirty ? 1 : 0);
                     services.history->undo();
                     worldPanel.onImGuiRender();   // un frame del panel: la escena manda y el mundo se sincroniza
-                    std::printf("[WorldTest] tras deshacer el comando de escena: %zu objetos · cuevas en el mundo %zu\n",
+                    std::printf("[WorldTest] after undoing the scene command: %zu objects · caves in the world %zu\n",
                                 currentScene->getObjects().size(), w->caveDefs().size());
                 }
             }
@@ -392,7 +392,7 @@ void HarukaBackend::registerPanels() {
     {
         // Prefabricados del JUEGO (`assets/data/prefabs/*.json`), no las escenas `.prefab`: ver la
         // cabecera de `prefab_panel.cpp`, que explica por qué son dos cosas con el mismo nombre.
-        PanelEntry e{"prefab", "Prefabricados", 1, false};
+        PanelEntry e{"prefab", "Prefabs", 1, false};
         e.draw = [this] { prefabPanel.onImGuiRender(); };
         // ⚠️ CON EL PANEL CERRADO NADIE SUELTA LA PIEZA. `onImGuiRender` es quien reengancha (y
         // desengancha) el gizmo, así que cerrar el panel con una pieza seleccionada dejaba al
@@ -409,7 +409,7 @@ void HarukaBackend::registerPanels() {
     }
     {
         // El pincel del mundo: trazos sobre el campo, cuevas e islas (objetos de la escena).
-        PanelEntry e{"world", "Mundo (pincel, cuevas, islas)", 1, false};
+        PanelEntry e{"world", "World (brush, caves, islands)", 1, false};
         e.draw = [this] { worldPanel.onImGuiRender(); };
         e.whileClosed = [this] { worldPanel.deactivate(); };   // panel cerrado = sin pincel
         e.onProjectChanged = [this](const std::string& root) { worldPanel.setProjectPath(root); };

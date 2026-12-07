@@ -79,7 +79,7 @@ void SceneHierarchyPanel::onImGuiRender() {
     }
     
     if (ImGui::BeginPopupModal("Object Browser##Modal", &showObjectBrowser, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Buscar objeto:");
+        ImGui::Text("Search object:");
         ImGui::InputText("##ObjectSearch", objectSearchBuffer, sizeof(objectSearchBuffer));
         ImGui::Separator();
         
@@ -116,7 +116,7 @@ void SceneHierarchyPanel::onImGuiRender() {
         ImGui::EndChild();
         
         ImGui::Separator();
-        if (ImGui::Button("Cerrar##ObjectBrowser", ImVec2(120, 0))) {
+        if (ImGui::Button("Close##ObjectBrowser", ImVec2(120, 0))) {
             showObjectBrowser = false;
             ImGui::CloseCurrentPopup();
         }
@@ -156,12 +156,12 @@ void SceneHierarchyPanel::renderPropDebugTree() {
     ImGui::Separator();
     ImGui::TextDisabled("Props (GPUInstancing)");
     if (!app->isPropScatterEnabled()) {
-        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "(scatter desactivado: el juego gestiona sus props)");
+        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "(scatter disabled: the game manages its props)");
         return;
     }
     const auto& protos = app->getPropScatterDebug();
     if (protos.empty()) {
-        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "(sin props: scatter aún no enumerado o sin capas)");
+        ImGui::TextColored(ImVec4(0.6f, 0.6f, 0.6f, 1.0f), "(no props: scatter not enumerated yet or no layers)");
         return;
     }
 
@@ -171,32 +171,32 @@ void SceneHierarchyPanel::renderPropDebugTree() {
         const char* warn = "";
         ImVec4 color(0.75f, 0.75f, 0.75f, 1.0f);
         if (!p.hasPerPixel) {
-            warn = " ⚠ sin per-pixel";
+            warn = " (!) no per-pixel";
             color = ImVec4(1.0f, 0.3f, 0.3f, 1.0f);
         }
-        std::string label = p.name.empty() ? "(sin nombre)" : p.name;
+        std::string label = p.name.empty() ? "(unnamed)" : p.name;
         label += warn;
         label += "##prop_" + std::to_string(protoIdx++);
         ImGui::PushStyleColor(ImGuiCol_Text, color);
         bool open = ImGui::TreeNode(label.c_str());
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered() && !p.hasPerPixel)
-            ImGui::SetTooltip("Sin material per-pixel: se pinta con el color por vértice (tinte), no con texturas.");
+            ImGui::SetTooltip("No per-pixel material: drawn with per-vertex colour (tint), not textures.");
         if (!open) continue;
 
-        ImGui::Text("instancias: %d · dibujadas: %d%s",
+        ImGui::Text("instances: %d · drawn: %d%s",
                     p.totalInstances, p.renderedInstances,
-                    p.renderedInstances < p.totalInstances ? " (faltan)" : "");
+                    p.renderedInstances < p.totalInstances ? " (missing)" : "");
         for (const auto& io : p.instances) {
             std::string sname = io.seed == 0 ? "seed 0" : ("seed " + std::to_string(io.seed));
             if (io.rendered) {
-                ImGui::BulletText("%s [dibujada]", sname.c_str());
+                ImGui::BulletText("%s [drawn]", sname.c_str());
             } else {
-                const char* why = (io.cullReason == 2) ? "sub-pixel en pantalla (lejos de la cámara)"
-                                  : io.culled ? "fuera del frustum de la cámara"
+                const char* why = (io.cullReason == 2) ? "sub-pixel on screen (far from the camera)"
+                                  : io.culled ? "outside the camera frustum"
                                   : (io.state == (uint32_t)Haruka::World::Props::InstancedObjectState::Alive)
-                                  ? "fuera del tope del buffer" : "no viva";
-                ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  - %s [NO renderizada: %s]", sname.c_str(), why);
+                                  ? "past the buffer cap" : "no viva";
+                ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1.0f), "  - %s [NOT rendered: %s]", sname.c_str(), why);
             }
         }
         ImGui::TreePop();

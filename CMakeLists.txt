@@ -120,6 +120,7 @@ set(EDITOR_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 
 find_package(SDL3 REQUIRED)
 find_package(nlohmann_json 3 REQUIRED)
+find_package(ZLIB REQUIRED)   # PNG de las vistas previas de los planos
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)   # nfd_gtk
 
@@ -160,7 +161,7 @@ if(BUILD_EDITOR)
     add_dependencies(HarukaEditor check_core_engine_free)
     target_include_directories(HarukaEditor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(HarukaEditor PRIVATE
-        HarukaEditorThirdParty SDL3::SDL3 PkgConfig::GTK3 nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+        HarukaEditorThirdParty SDL3::SDL3 PkgConfig::GTK3 nlohmann_json::nlohmann_json ZLIB::ZLIB ${CMAKE_DL_LIBS})
 
     target_compile_definitions(HarukaEditor PRIVATE
         HARUKA_EDITOR
@@ -205,6 +206,30 @@ if(BUILD_EDITOR)
             INSTALL_RPATH "$ORIGIN/../lib")
         add_dependencies(HarukaEditor haruka_backend)
     endif()
+endif()
+
+# =====================================================================================
+# --- Tests de los planos (sin ventana) ---
+# El modelo, la geometría, la vista previa (PNG) y el PDF de los planos (src/plans) no necesitan ImGui ni ventana: se prueban aquí.
+# `haruka_plan_tests [carpeta]` deja en la carpeta un plano y su PDF de ejemplo.
+# =====================================================================================
+option(HARUKA_EDITOR_TESTS "Compila los tests sin ventana (haruka_plan_tests)" ON)
+if(BUILD_EDITOR AND HARUKA_EDITOR_TESTS)
+    add_executable(haruka_plan_tests
+        tests/plans/plan_tests.cpp
+        src/plans/plan_model.cpp
+        src/plans/plan_geometry.cpp
+        src/plans/plan_drawing.cpp
+        src/plans/plan_pdf.cpp
+        src/plans/plan_raster.cpp
+        src/plans/plan_library.cpp
+        src/plans/plan_mesh.cpp
+        src/plans/plan_gltf.cpp
+        src/plans/plan_elevation.cpp
+        src/plans/plan_game.cpp)
+    target_include_directories(haruka_plan_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(haruka_plan_tests PRIVATE nlohmann_json::nlohmann_json ZLIB::ZLIB)
+    set_target_properties(haruka_plan_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/tests")
 endif()
 
 # =====================================================================================

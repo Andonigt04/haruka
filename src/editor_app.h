@@ -10,6 +10,7 @@
 #include "panels/search_panel.h"
 #include "panels/ui_builder.h"
 #include "panels/generic_scene_panels.h"
+#include "plans/plan_panel.h"
 #include "plugins/plugin_manager.h"
 #include "menu_bar.h"
 
@@ -95,6 +96,8 @@ private:
     // Para backends que describen su escena de forma genérica (IEngineBackend::genericScene).
     GenericHierarchyPanel genericHierarchy;
     GenericInspectorPanel genericInspector;
+    // Planos 2D (`.plano`): del núcleo, con su propio documento; funciona sin motor.
+    PlanPanel planPanel;
     std::unique_ptr<StreamCapture> coutCapture;
     std::unique_ptr<StreamCapture> cerrCapture;
 
@@ -127,4 +130,5 @@ private:
     float deltaTime = 0.0f;
     float lastFrame = 0.0f;
     double autoQuitAt = 0.0;   // HARUKA_EDITOR_QUIT_AFTER (segundos desde el arranque)
+    std::string screenshotPath;  // HARUKA_EDITOR_SCREENSHOT (con QUIT_AFTER)
 };

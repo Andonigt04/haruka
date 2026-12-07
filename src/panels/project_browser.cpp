@@ -31,19 +31,20 @@ std::string ProjectBrowserPanel::getFileExtension(const std::string& filename) {
 }
 
 std::string ProjectBrowserPanel::getFileIcon(const std::string& extension, bool isDirectory) {
-    if (isDirectory) return "📁";
+    if (isDirectory) return "[D]";
     
-    if (extension == "cpp" || extension == "h" || extension == "hpp") return "📝";
-    if (extension == "scene") return "🎬";
-    if (extension == "prefab") return "🔲";
-    if (extension == "hrk") return "⚙️";
-    if (extension == "png" || extension == "jpg" || extension == "jpeg") return "🖼️";
-    if (extension == "obj" || extension == "gltf" || extension == "glb" || extension == "fbx") return "🗿";
-    if (extension == "txt" || extension == "md") return "📄";
-    if (extension == "json") return "🔧";
-    if (extension == "cmake" || extension == "txt") return "🔨";
+    if (extension == "cpp" || extension == "h" || extension == "hpp") return "[C]";
+    if (extension == "scene") return "[S]";
+    if (extension == "plan") return "[P]";
+    if (extension == "prefab") return "[F]";
+    if (extension == "hrk") return "[H]";
+    if (extension == "png" || extension == "jpg" || extension == "jpeg") return "[I]";
+    if (extension == "obj" || extension == "gltf" || extension == "glb" || extension == "fbx") return "[M]";
+    if (extension == "txt" || extension == "md") return "[T]";
+    if (extension == "json") return "[J]";
+    if (extension == "cmake" || extension == "txt") return "[B]";
     
-    return "📦";
+    return "[-]";
 }
 
 std::vector<FileItem> ProjectBrowserPanel::scanDirectory(const std::string& path) {
@@ -299,19 +300,9 @@ void ProjectBrowserPanel::renderFileTree(const std::string& path, const std::str
 void ProjectBrowserPanel::handleFileClick(const FileItem& item) {
     std::cout << "Selected: " << item.path << " (" << item.extension << ")" << std::endl;
     
-    // Doble click en escenas
-    if (item.extension == "scene" && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        if (onFileLoad) {
-            onFileLoad(item.path);
-        }
-    }
-    
-    // Doble click en prefabs
-    if (item.extension == "prefab" && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
-        if (onFileLoad) {
-            onFileLoad(item.path);
-        }
-    }
+    // Double click: scenes, prefabs and plans (the editor's openDocument sends each to its owner).
+    const bool openable = item.extension == "scene" || item.extension == "prefab" || item.extension == "plan";
+    if (openable && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && onFileLoad) onFileLoad(item.path);
 }
 
 void ProjectBrowserPanel::showFilePreview(const FileItem& item) {
