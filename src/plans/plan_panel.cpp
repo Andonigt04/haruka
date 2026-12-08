@@ -1122,19 +1122,7 @@ void PlanPanel::drawLevelsAndMaterials() {
         ImGui::EndDisabled();
         Level& L = curLevel();
         ImGui::PushItemWidth(-90);
-        if (inputString("Name##level", L.name)) markChanged();
-        if (ImGui::IsItemActivated()) pushUndo();
-        {
-            static const char* views[] = { "plan", "front", "side" };
-            static const char* viewNames[] = { "Plan (from above)", "Front view (from the south)", "Side view (from the east)" };
-            int vi = L.view == "front" ? 1 : L.view == "side" ? 2 : 0;
-            if (ImGui::Combo("Level is", &vi, viewNames, 3)) { pushUndo(); L.view = views[vi]; look = views[vi]; selection.clear(); cancelDraft(); markChanged(); }
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("What THIS LEVEL is drawn as (to look at the whole plan from a side, use Look in the toolbar).\n"
-                                  "A front or side view level draws pieces from the side (across, height up), over the elevation.\n"
-                                  "Outlines with the same name in the plan and the views are one 3D piece;\n"
-                                  "a view outline with no plan section is turned (round).");
-        }
+        
         ImGui::BeginDisabled(L.isView());
         if (ImGui::InputDouble("Elevation (m)", &L.elevation, 0.0, 0.0, "%.2f")) markChanged();
         if (ImGui::IsItemActivated()) pushUndo();
