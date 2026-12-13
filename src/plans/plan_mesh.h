@@ -54,9 +54,17 @@ struct MeshPart {
     std::vector<uint32_t> idx;
 };
 
+/// A piece kept AS DATA (MeshOptions::pieces): a prism between two parallel caps, `a[i]` and `b[i]` the same corner on
+/// each. A brick, a voussoir, a run of mortar, a sheet of plaster. The game bakes them without their buried faces.
+struct MeshPiece {
+    std::string key;                   ///< into Mesh::materials
+    std::vector<Vec3> a, b;
+};
+
 struct Mesh {
     std::string name;
     std::vector<MeshPart> parts;
+    std::vector<MeshPiece> pieces;     ///< only with MeshOptions::pieces (not counted in triangles(), volume(), area())
     std::map<std::string, MeshMaterial> materials;   ///< key → material (keys are unique across plans: id@plan)
 
     bool   empty() const;
@@ -78,6 +86,12 @@ struct MeshOptions {
     /// How fine curved things are (levels of detail for far away): 0 = full (turned pieces kTurnedSegments sides,
     /// arches kArchSegments chords a half); 1 = fewer (16 sides, 6 chords); 2 = coarse (8 sides, heads flat, no moldings).
     int         detail = 0;
+    /// Walls laid in their pieces (the real model: courses, voussoirs, lintels, mortar). false: each wall a solid block
+    /// in its materials (a PREVIEW: the editor's 3D view; the pieces are for the game, which bakes away their buried faces).
+    bool        laid = true;
+    /// Laid walls as PIECES (Mesh::pieces: every brick, voussoir, lintel, the mortar and the plaster), not faces: for a
+    /// game that bakes them itself (the export's nearest LOD, `<model>.glb.pieces`).
+    bool        pieces = false;
     /// false: references give no geometry (an export that places each referenced plan as an instance of its own model).
     bool        refs = true;
     std::vector<std::string> stack;      ///< (internal) plans being built: a cycle is cut
@@ -114,5 +128,14 @@ Mesh doorLeafMesh(const Plan& plan, double width, double height, const std::stri
 
 /// Polygon triangulation (ear clipping; any orientation, no holes). Indices into `poly`, counter-clockwise.
 std::vector<uint32_t> triangulate(const std::vector<Vec2>& poly);
+
+/// A simple polygon (any orientation, no holes) cut into CONVEX pieces of at most `maxVerts` corners, counter-
+/// clockwise, that cover it exactly and do not overlap (triangulated, then neighbours merged while the result stays
+/// convex and small: Hertel–Mehlhorn). For whoever needs convex shapes (a game's terrain pads take 8 corners).
+std::vector<std::vector<Vec2>> convexPieces(const std::vector<Vec2>& poly, size_t maxVerts);
+
+/// True if `e` is a ZONE OF THE TERRAIN: an outline whose data says the ground under it (`data.ground`, metres). With
+/// no material it gives no floor: it only shapes the terrain of a game export (plan_game.h).
+bool isTerrainZone(const Element& e);
 
 } // namespace plans

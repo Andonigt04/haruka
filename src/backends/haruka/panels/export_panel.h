@@ -8,7 +8,15 @@
 #include "Haruka/Core/Project.h"
 
 /**
- * @brief Game export configuration panel.
+ * @brief Game export: builds the project in Release and installs it with ITS OWN install rules.
+ *
+ * A game is its own executable (not a shared engine runtime): the panel runs, in a worker thread,
+ *   cmake -S <project> -B <project>/build-export -DRELEASE=ON ...   (a separate tree: the dev build stays)
+ *   cmake --build build-export --config <cfg>
+ *   cmake --install build-export --config <cfg> --prefix <export folder>
+ *   [cpack --config build-export/CPackConfig.cmake -C <cfg> -B <export folder>-installer]
+ * so the folder gets what the installer ships (exe, game DLL, HarukaEngine.dll and its library DLLs, the
+ * MSVC runtime, assets with the shaders, scenes) on Windows and Linux. Output in <export folder>/export.log.
  */
 class ExportPanel {
 public:
@@ -39,17 +47,11 @@ private:
     char author[256] = {0};
     char description[512] = {0};
 
-    char shadersPath[512] = {0}; // Ruta de shaders a exportar
     char exportPath[512] = {0};
-    
-    int buildTypeSelected = 1;  // Release por defecto
-    int platformSelected = 0;   // Linux por defecto
-    
-    bool includeDebugSymbols = false;
-    bool optimizeAssets = true;
-    bool stripUnusedContent = true;
-    bool compressAssets = true;
-    
+
+    int buildTypeSelected = 0;   // 0 Release, 1 RelWithDebInfo (the engine refuses Debug)
+    bool makeInstaller = false;  // also run cpack: NSIS setup .exe on Windows, .tar.gz on Linux
+
     std::string exportStatus;
     bool exportStatusError = false;
 
@@ -73,7 +75,9 @@ private:
 
     std::unique_ptr<ExportTask> activeTask;
     Haruka::Core::Project* pendingProject = nullptr;
-    std::unique_ptr<ExportBatchState> batchState;
+    std::shared_ptr<ExportBatchState> batchState;   // shared with the worker thread
+    std::weak_ptr<ExportBatchState> lastJob;        // the previous job (a cancelled one may still run)
+    bool lastJobRunning() const;
     void startExportTask(Haruka::Core::Project* proj);
     void updateExportTask();
     void finishExportTask();

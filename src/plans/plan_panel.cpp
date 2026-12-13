@@ -4,10 +4,11 @@
 #include "plans/plan_game.h"
 #include "plans/plan_gltf.h"
 #include "plans/plan_mesh.h"
+#include "plans/plan_view3d.h"
 
 #include <imgui.h>
 #include <imgui_internal.h>   // RegisterUserTexture: las texturas las crea el renderer del editor
-#include <nfd.h>
+#include "os/file_dialog.h"
 
 #include <algorithm>
 #include <cctype>
@@ -33,11 +34,11 @@ constexpr ImU32 kDraft = IM_COL32(220, 90, 30, 255);
 ImU32 col32(uint32_t rgb, int a = 255) { return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, a); }
 
 const char* toolLabel(int t) {
-    static const char* names[] = { "Select (V)", "Line (L)", "Outline (P)", "Rectangle (R)", "Opening (H)", "Point (O)", "Text (T)", "Dimension (D)", "Reference (E)", "Measure (M)" };
+    static const char* names[] = { "Select (V)", "Line (L)", "Outline (P)", "Rectangle (R)", "Opening (H)", "Point (O)", "Text (T)", "Dimension (D)", "Reference (E)", "Measure (M)", "Road (K)" };
     return names[t];
 }
 const char* toolShort(int t) {
-    static const char* names[] = { "Select", "Line", "Outline", "Rectangle", "Opening", "Point", "Text", "Dimension", "Reference", "Measure" };
+    static const char* names[] = { "Select", "Line", "Outline", "Rectangle", "Opening", "Point", "Text", "Dimension", "Reference", "Measure", "Road" };
     return names[t];
 }
 
@@ -207,20 +208,18 @@ std::string PlanPanel::defaultDir() const {
 }
 
 void PlanPanel::openDialog() {
-    nfdchar_t* out = nullptr;
+    std::string out;
     const std::string dir = defaultDir();
-    if (NFD_OpenDialog("plan", dir.empty() ? nullptr : dir.c_str(), &out) == NFD_OKAY) {
+    if (editor_os::openFileDialog("plan", dir.empty() ? nullptr : dir.c_str(), out)) {
         open(out);
-        free(out);
     }
 }
 
 void PlanPanel::saveAsDialog() {
-    nfdchar_t* out = nullptr;
+    std::string out;
     const std::string dir = defaultDir();
-    if (NFD_SaveDialog("plan", dir.empty() ? nullptr : dir.c_str(), &out) == NFD_OKAY) {
+    if (editor_os::saveFileDialog("plan", dir.empty() ? nullptr : dir.c_str(), out)) {
         saveAs(out);
-        free(out);
     }
 }
 
@@ -354,11 +353,10 @@ const PlanPanel::ImageTex* PlanPanel::imageTexture(const std::string& abs) {
 
 void PlanPanel::insertImageDialog() {
     if (curLevel().locked) { setStatus("The level is locked"); return; }
-    nfdchar_t* out = nullptr;
+    std::string out;
     const std::string dir = defaultDir();
-    if (NFD_OpenDialog("png", dir.empty() ? nullptr : dir.c_str(), &out) != NFD_OKAY) return;
+    if (!editor_os::openFileDialog("png", dir.empty() ? nullptr : dir.c_str(), out)) return;
     const std::string abs = std::filesystem::absolute(out).lexically_normal().string();
-    free(out);
     Image img;
     std::string err;
     if (!readPng(abs, img, nullptr, &err)) { setStatus("Cannot read the image: " + err); return; }
@@ -512,6 +510,144 @@ void PlanPanel::updateElevation() {
         return r;
     });
     elevation.scale = plan.scale;
+}
+
+uint64_t PlanPanel::view3DKey() {
+    uint64_t k = 1469598103934665603ull;
+    auto mix = [&](uint64_t v) { k = (k ^ v) * 1099511628211ull; };
+    mix(revision); mix(refGeneration); mix(showTextures ? 1 : 0); mix(view3d.upToLevel ? (uint64_t)level + 1 : 0);
+    for (const Level& L : plan.levels) mix(L.visible ? 1 : 2);   // hiding a level is not an edit of the plan
+    return k;
+}
+
+void PlanPanel::update3D() {
+    View3D& V = view3d;
+    if (V.job.valid() && V.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        View3D::Result r = V.job.get();
+        // The data's origin is the centre of what it holds: keep looking at the same place when it moves.
+        if (V.data && r.data) {
+            const Vec3 d{ V.data->origin.x - r.data->origin.x, V.data->origin.y - r.data->origin.y, V.data->origin.z - r.data->origin.z };
+            V.cam.target = { V.cam.target.x + d.x, V.cam.target.y + d.y, V.cam.target.z + d.z };
+        }
+        V.data = r.data;
+        V.built = r.key;
+        V.buildSeconds = r.seconds;
+        ++V.generation;
+        if (V.fitPending && V.data && !V.data->empty()) { V.cam.fit(V.data->lo, V.data->hi, V.lastH > 0 ? (double)V.lastW / V.lastH : 1.0); V.fitPending = false; }
+    }
+    if (V.data && view3DHost && V.uploaded != V.generation) { view3DHost->setScene(V.data); V.uploaded = V.generation; }
+    if (V.job.valid()) return;
+    const uint64_t key = view3DKey();
+    if (key == V.built) return;
+    const double now = ImGui::GetTime();
+    if (key != V.wanted) { V.wanted = key; V.wantedAt = now; }
+    if (V.data && now - V.wantedAt < 0.3) return;   // still changing: wait for a pause (the first build goes at once)
+    namespace fs = std::filesystem;
+    const std::string self = path.empty() ? std::string() : fs::absolute(path).lexically_normal().string();
+    const std::string base = path.empty() ? projectRoot : fs::path(self).parent_path().string();
+    Plan copy = plan;
+    if (V.upToLevel && level >= 0 && level < (int)copy.levels.size()) {
+        const double top = copy.levels[(size_t)level].elevation;
+        for (Level& L : copy.levels) if (!L.isView() && L.elevation > top + 1e-6) L.visible = false;
+    }
+    TextureLookup tex;
+    if (showTextures) tex = [cache = elevationTextures](const std::string& p) { return cache->get(p); };
+    V.job = std::async(std::launch::async, [copy = std::move(copy), self, base, key, tex]() {
+        const auto t0 = std::chrono::steady_clock::now();
+        View3D::Result r;
+        r.key = key;
+        std::map<std::string, std::unique_ptr<Plan>> loaded;
+        MeshOptions o;
+        o.resolver = [&loaded](const std::string& abs) -> const Plan* {
+            auto& p = loaded[abs];
+            if (!p) { p = std::make_unique<Plan>(); if (!loadFile(abs, *p)) { p.reset(); return nullptr; } }
+            return p.get();
+        };
+        o.baseDir = base;
+        o.planKey = self;
+        o.laid = false;   // a preview: walls as blocks in their textures, not every brick (that is the game's model)
+        if (!self.empty()) o.stack = { self };
+        r.data = std::make_shared<const View3DData>(view3DData(planMesh(copy, o), tex));
+        r.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        return r;
+    });
+}
+
+void PlanPanel::draw3D() {
+    update3D();
+    View3D& V = view3d;
+    const ImVec2 p0 = ImGui::GetCursorScreenPos();
+    ImVec2 sz = ImGui::GetContentRegionAvail();
+    const float statusH = ImGui::GetFrameHeightWithSpacing() + 2.0f;
+    sz.y = std::max(sz.y - statusH, 50.0f);
+    sz.x = std::max(sz.x, 50.0f);
+    const ImVec2 p1(p0.x + sz.x, p0.y + sz.y);
+    ImGui::InvisibleButton("##view3d", sz, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+    const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+    const ImGuiIO& io = ImGui::GetIO();
+    // Mouse: drag to turn, Shift+drag or the middle button to move, the wheel to come closer, double click to see it all.
+    if (active) {
+        const ImVec2 d = io.MouseDelta;
+        const bool panning = ImGui::IsMouseDown(ImGuiMouseButton_Middle) || io.KeyShift;
+        if (d.x != 0.0f || d.y != 0.0f) {
+            if (panning) V.cam.pan(d.x, d.y, sz.y);
+            else V.cam.orbit(-0.35 * d.x, 0.35 * d.y);
+        }
+    }
+    if (hovered && io.MouseWheel != 0.0f) V.cam.zoom(io.MouseWheel);
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && V.data) V.cam.fit(V.data->lo, V.data->hi, (double)sz.x / sz.y);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (!view3DHost) {
+        dl->AddRectFilled(p0, p1, IM_COL32(204, 214, 227, 255));
+        dl->AddText(ImVec2(p0.x + 10, p0.y + 10), IM_COL32(60, 60, 70, 255), "No 3D renderer in this editor.");
+    } else {
+        // Drawn again only when something it shows changed (the camera, the size, the plan).
+        const float sx = io.DisplayFramebufferScale.x > 0.0f ? io.DisplayFramebufferScale.x : 1.0f;
+        const float sy = io.DisplayFramebufferScale.y > 0.0f ? io.DisplayFramebufferScale.y : 1.0f;
+        const int w = (int)(sz.x * sx), h = (int)(sz.y * sy);
+        float vp[16];
+        V.cam.viewProj((double)sz.x / sz.y, vp);
+        if (!V.image || w != V.lastW || h != V.lastH || V.lastGeneration != V.generation || std::memcmp(vp, V.lastVP, sizeof vp) != 0) {
+            // The sun from the south-east, high: walls facing south and east lit, the others in shade.
+            const float sun[3] = { 0.42f, -0.55f, 0.72f };
+            V.image = view3DHost->render(w, h, vp, sun);
+            V.lastW = w; V.lastH = h; V.lastGeneration = V.generation;
+            std::memcpy(V.lastVP, vp, sizeof vp);
+        }
+        if (V.image) dl->AddImage(ImTextureRef((ImTextureID)V.image), p0, p1, ImVec2(0, 1), ImVec2(1, 0));   // GL images start at the bottom
+    }
+    // The axes, bottom left: where east, north and up are (the camera's right and up seen from them).
+    {
+        const Vec3 e = V.cam.eye(), t = V.cam.target;
+        Vec3 f{ t.x - e.x, t.y - e.y, t.z - e.z };
+        const double fl = std::max(std::sqrt(f.x * f.x + f.y * f.y + f.z * f.z), 1e-12);
+        f = { f.x / fl, f.y / fl, f.z / fl };
+        Vec3 r{ f.y, -f.x, 0.0 };                       // forward × up(z)
+        const double rl = std::max(std::sqrt(r.x * r.x + r.y * r.y), 1e-12);
+        r = { r.x / rl, r.y / rl, 0.0 };
+        const Vec3 u{ r.y * f.z - r.z * f.y, r.z * f.x - r.x * f.z, r.x * f.y - r.y * f.x };
+        const ImVec2 c(p0.x + 34.0f, p1.y - 34.0f);
+        struct Ax { Vec3 d; ImU32 col; const char* name; } axes[] = {
+            { { 1, 0, 0 }, IM_COL32(200, 60, 60, 255), "E" }, { { 0, 1, 0 }, IM_COL32(60, 150, 60, 255), "N" }, { { 0, 0, 1 }, IM_COL32(60, 90, 200, 255), "Z" } };
+        for (const Ax& a : axes) {
+            const double X = a.d.x * r.x + a.d.y * r.y + a.d.z * r.z, Y = a.d.x * u.x + a.d.y * u.y + a.d.z * u.z;
+            const ImVec2 q(c.x + (float)(X * 24.0), c.y - (float)(Y * 24.0));
+            dl->AddLine(c, q, a.col, 2.0f);
+            dl->AddText(ImVec2(q.x + 2.0f, q.y - 7.0f), a.col, a.name);
+        }
+    }
+    if (V.job.valid()) dl->AddText(ImVec2(p0.x + 8, p0.y + 6), IM_COL32(40, 40, 50, 255), V.data ? "updating..." : "building the 3D...");
+
+    // The bar under it.
+    if (ImGui::SmallButton("Fit") && V.data) V.cam.fit(V.data->lo, V.data->hi, (double)sz.x / sz.y);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("See the whole plan (or double click the view)");
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Up to this level", &V.upToLevel)) {}
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hide the levels above the current one: look into this floor");
+    ImGui::SameLine();
+    if (V.data) ImGui::TextDisabled("%zu triangles · %.2f s · drag: turn · Shift/middle drag: move · wheel: zoom", V.data->triangles(), V.buildSeconds);
+    else ImGui::TextDisabled("drag: turn · Shift/middle drag: move · wheel: zoom");
 }
 
 void PlanPanel::updateElevationDetail(const Bounds& onScreen) {
@@ -669,9 +805,21 @@ void PlanPanel::finishDraft(bool closeIt) {
         e.kind = Kind::Line; e.pts = draft; e.closed = closeIt && draft.size() >= 3;
         e.thickness = toolThickness; e.height = toolHeight; e.material = toolLineMaterial;
         selection = { addElement(e) };
+        // The wall is cut where it meets the others (and theirs where they meet it): "la pared se corta antes de ponerse".
+        if (e.thickness > 0.0) trimWallJunctions(curLevel(), selection.front());
     } else if (tool == Tool::Outline && draft.size() >= 3) {
         Element e;
         e.kind = Kind::Outline; e.pts = draft; e.material = toolOutlineMaterial;
+        selection = { addElement(e) };
+    } else if (tool == Tool::Road && draft.size() >= 2) {
+        // A ROAD: a line with `data.road` — drawn, shown in 3D and exported as a road (plan_roads.h), never as a wall.
+        static const char* kinds[] = { "principal", "secundaria", "general", "urbana" };
+        Element e;
+        e.kind = Kind::Line; e.pts = draft; e.closed = closeIt && draft.size() >= 3;
+        e.thickness = std::max(1.0, toolRoadWidth); e.material = toolRoadMaterial;
+        e.data["road"] = kinds[std::clamp(toolRoadKind, 0, 3)];
+        if (!toolRoadEdge.empty()) { e.data["edge"] = toolRoadEdge; e.data["edgeWidth"] = std::to_string(toolRoadEdgeWidth); }
+        if (toolRoadRadius > 0.0) e.data["radius"] = std::to_string(toolRoadRadius);
         selection = { addElement(e) };
     }
     draft.clear();
@@ -682,6 +830,7 @@ void PlanPanel::clickTool(const Vec2& p, bool doubleClick) {
     if (L.locked && tool != Tool::Measure) { setStatus("The level is locked"); return; }
     switch (tool) {
     case Tool::Line:
+    case Tool::Road:
     case Tool::Outline: {
         if (doubleClick) { finishDraft(false); return; }
         // Clic en el primer punto: se cierra.
@@ -698,6 +847,7 @@ void PlanPanel::clickTool(const Vec2& p, bool doubleClick) {
         if (rectAs == 0) { e.kind = Kind::Outline; e.material = toolOutlineMaterial; }
         else { e.kind = Kind::Line; e.closed = true; e.thickness = toolThickness; e.height = toolHeight; e.material = toolLineMaterial; }
         selection = { addElement(e) };
+        if (e.kind == Kind::Line && e.thickness > 0.0) trimWallJunctions(curLevel(), selection.front());
         draft.clear();
         break;
     }
@@ -798,7 +948,7 @@ void PlanPanel::handleShortcuts() {
     struct K { ImGuiKey k; Tool t; };
     const K keys[] = { { ImGuiKey_V, Tool::Select }, { ImGuiKey_L, Tool::Line }, { ImGuiKey_P, Tool::Outline }, { ImGuiKey_R, Tool::Rect },
                        { ImGuiKey_H, Tool::Opening }, { ImGuiKey_O, Tool::Point }, { ImGuiKey_T, Tool::Text }, { ImGuiKey_D, Tool::Dimension },
-                       { ImGuiKey_E, Tool::Ref }, { ImGuiKey_M, Tool::Measure } };
+                       { ImGuiKey_E, Tool::Ref }, { ImGuiKey_M, Tool::Measure }, { ImGuiKey_K, Tool::Road } };
     for (const K& k : keys)
         if (ImGui::IsKeyPressed(k.k, false)) { if (tool != k.t) { finishDraft(false); cancelDraft(); } tool = k.t; }
     if (ImGui::IsKeyPressed(ImGuiKey_F, false)) fitView();
@@ -827,7 +977,21 @@ void PlanPanel::draw() {
     const float avail = ImGui::GetContentRegionAvail().x;
     ImGui::BeginChild("##canvasArea", ImVec2(std::max(avail - rightW - ImGui::GetStyle().ItemSpacing.x, 100.0f), 0), ImGuiChildFlags_None,
                       ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-    drawCanvas();
+    if (show == Show::Plan2D) drawCanvas();
+    else if (show == Show::View3D) draw3D();
+    else {
+        // Side by side, the split movable (the 2D child resizes).
+        const ImGuiWindowFlags still = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+        const float half = 0.5f * (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x);
+        ImGui::SetNextWindowSizeConstraints(ImVec2(120.0f, -1.0f), ImVec2(ImGui::GetContentRegionAvail().x - 120.0f, -1.0f));
+        ImGui::BeginChild("##view2d", ImVec2(std::max(half, 100.0f), 0), ImGuiChildFlags_ResizeX, still);
+        drawCanvas();
+        ImGui::EndChild();
+        ImGui::SameLine();
+        ImGui::BeginChild("##view3d", ImVec2(0, 0), ImGuiChildFlags_None, still);
+        draw3D();
+        ImGui::EndChild();
+    }
     ImGui::EndChild();
     ImGui::SameLine();
     ImGui::BeginChild("##right", ImVec2(0, 0), ImGuiChildFlags_Borders);
@@ -864,7 +1028,7 @@ void PlanPanel::drawMenuBar() {
         if (ImGui::MenuItem("Export to game...", nullptr, false, !path.empty())) exportGameDialog();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Each plan used becomes ONE model (3 levels of detail, a collision mesh) placed where it is used,\n"
-                              "in settlement.json; anchored on the planet through the georeferenced plan that contains this one.\n"
+                              "as ordinary world objects (objects.json) on the game's planet, through the georeferenced plan that contains this one.\n"
                               "Save the plan first.");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("One .glb per object (each template once, shared by its placements) + scene.json + scene.glb");
         ImGui::EndMenu();
@@ -924,7 +1088,7 @@ void PlanPanel::drawMenuBar() {
 }
 
 void PlanPanel::drawToolbar() {
-    for (int t = 0; t <= (int)Tool::Measure; ++t) {
+    for (int t = 0; t <= (int)Tool::Road; ++t) {
         if (t) ImGui::SameLine();
         const bool on = (int)tool == t;
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
@@ -952,6 +1116,14 @@ void PlanPanel::drawToolbar() {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Where the whole plan is seen from. Front and side show its elevation: the same 3D the export writes.\n"
                           "To draw on a side (pieces by views), add a level and set it to that view.");
+    ImGui::SameLine();
+    static const char* showNames[] = { "2D", "3D", "2D + 3D" };
+    int si = (int)show;
+    ImGui::SetNextItemWidth(90);
+    if (ImGui::Combo("Show", &si, showNames, 3)) { show = (Show)si; ImGui::MarkIniSettingsDirty(); }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("2D: the plan, to draw on. 3D: the whole plan built (what the export writes), turned with the mouse.\n"
+                          "2D + 3D: both side by side; the 3D follows every change.");
 }
 
 void PlanPanel::drawToolOptions() {
@@ -975,6 +1147,22 @@ void PlanPanel::drawToolOptions() {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The next point at that distance, towards the cursor");
         ImGui::SameLine(); ImGui::TextDisabled("click: point · double-click/Enter: finish · click the first: close · Backspace: remove");
         break;
+    case Tool::Road: {
+        static const char* kinds[] = { "principal", "secundaria", "general", "urbana" };
+        ImGui::SetNextItemWidth(110); ImGui::Combo("Kind##road", &toolRoadKind, kinds, 4);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("As the game names its roads (its road system levels the ground along it).");
+        ImGui::SameLine(); ImGui::InputDouble("Width (m)", &toolRoadWidth, 0.0, 0.0, "%.1f");
+        ImGui::SameLine(); ImGui::SetNextItemWidth(150); materialCombo("Paving##road", toolRoadMaterial, plan);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("A material laid in pieces (with a unit) is laid stone by stone: rows along the road,\n"
+                                                      "bonded, on its mortar. Without a unit the road is a plain band of its colour.");
+        ImGui::SameLine(); ImGui::SetNextItemWidth(150); materialCombo("Kerb##road", toolRoadEdge, plan);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Another laid material for a band along both sides (smaller setts). (none) = no band.");
+        ImGui::SameLine(); ImGui::InputDouble("Kerb width", &toolRoadEdgeWidth, 0.0, 0.0, "%.2f");
+        ImGui::SameLine(); ImGui::InputDouble("Corner radius", &toolRoadRadius, 0.0, 0.0, "%.0f");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = every corner turned as round as its segments allow (a polygon of points becomes its circle).");
+        ImGui::SameLine(); ImGui::TextDisabled("click: point · double-click/Enter: finish · click the first: close (a ring road)");
+        break;
+    }
     case Tool::Outline:
         ImGui::SetNextItemWidth(150); materialCombo("Material##outline", toolOutlineMaterial, plan);
         ImGui::SameLine(); ImGui::InputDouble("Length", &typedLength, 0.0, 0.0, "%.2f");
@@ -1023,12 +1211,11 @@ void PlanPanel::drawToolOptions() {
         ImGui::BeginDisabled(); inputString("##refpath", shown); ImGui::EndDisabled();
         ImGui::SameLine();
         if (ImGui::Button("Choose plan...")) {
-            nfdchar_t* out = nullptr;
+            std::string out;
             const std::string dir = defaultDir();
-            if (NFD_OpenDialog("plan", dir.empty() ? nullptr : dir.c_str(), &out) == NFD_OKAY) {
+            if (editor_os::openFileDialog("plan", dir.empty() ? nullptr : dir.c_str(), out)) {
                 toolRefPath = std::filesystem::absolute(out).lexically_normal().string();
                 toolRefLevel = 0;
-                free(out);
             }
         }
         if (const Plan* c = toolRefPath.empty() ? nullptr : resolveRef(toolRefPath)) {
@@ -1192,14 +1379,13 @@ void PlanPanel::drawLevelsAndMaterials() {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip("A PNG, or a texture graph (.graph) the engine bakes; relative to the plan's folder");
                 ImGui::SameLine(0, 2);
                 if (ImGui::SmallButton("...")) {
-                    nfdchar_t* out = nullptr;
+                    std::string out;
                     const std::string dir = defaultDir();
                     const char* filter = canBakeTexture ? "png,graph" : "png";
-                    if (NFD_OpenDialog(filter, dir.empty() ? nullptr : dir.c_str(), &out) == NFD_OKAY) {
+                    if (editor_os::openFileDialog(filter, dir.empty() ? nullptr : dir.c_str(), out)) {
                         pushUndo();
                         const std::string abs = std::filesystem::absolute(out).lexically_normal().string();
                         m.texture = path.empty() ? abs : relativeRefPath(baseDir(), abs);   // like references: travels with the plan
-                        free(out);
                         markChanged();
                     }
                 }
@@ -1224,10 +1410,9 @@ void PlanPanel::export3DDialog() {
                                           : fs::path(planPath).parent_path() / (fs::path(planPath).stem().string() + "_3d");
     std::error_code ec;
     fs::create_directories(def, ec);
-    nfdchar_t* out = nullptr;
-    if (NFD_PickFolder(def.string().c_str(), &out) != NFD_OKAY) return;
+    std::string out;
+    if (!editor_os::pickFolderDialog(def.string().c_str(), out)) return;
     const std::string dir = out;
-    free(out);
     Export3DOptions o;
     o.resolver = [this](const std::string& a) { return resolveRef(a); };
     const Export3DResult r = exportPlan3D(plan, planPath, dir, o);
@@ -1266,21 +1451,20 @@ void PlanPanel::exportGameDialog() {
     const fs::path def = projectRoot.empty() ? fs::path(planAbs).parent_path() / (stem + "_game") : fs::path(projectRoot) / "assets" / "settlements" / stem;
     std::error_code ec;
     fs::create_directories(def, ec);
-    nfdchar_t* out = nullptr;
-    if (NFD_PickFolder(def.string().c_str(), &out) != NFD_OKAY) return;
+    std::string out;
+    if (!editor_os::pickFolderDialog(def.string().c_str(), out)) return;
     const std::string dir = out;
-    free(out);
     GameExportOptions o;
     o.resolver = [this](const std::string& a) { return resolveRef(a); };
     o.geoRoot = findGeoRoot(planAbs);
+    std::string err;
+    if (!setScenePlanet(o, dir, &err)) { setStatus("Game export failed: " + err); return; }
     const GameExportResult r = exportForGame(plan, planAbs, dir, o);
     if (!r.ok) { setStatus("Game export failed: " + r.error); return; }
-    char buf[256];
-    std::snprintf(buf, sizeof buf, "Game: %d models, %d placements -> %s", r.models, r.placements, dir.c_str());
-    std::string msg = buf;
-    if (r.geo.ok) { std::snprintf(buf, sizeof buf, "  (at %.4f, %.4f E, through %s)", r.geo.latDeg, r.geo.lonDeg, fs::path(o.geoRoot).filename().string().c_str()); msg += buf; }
-    else msg += "  (no georeferenced plan contains it: no planet position)";
-    setStatus(msg);
+    char buf[320];
+    std::snprintf(buf, sizeof buf, "Game: %d objects (%d doors), %d terrain shapes -> %s/%s  (at %.4f, %.4f E, through %s)", r.objects, r.hinges,
+                  r.terrainShapes, dir.c_str(), kObjectsFile, r.geo.latDeg, r.geo.lonDeg, fs::path(o.geoRoot).filename().string().c_str());
+    setStatus(buf);
 }
 
 // ── Template library ────────────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1303,11 +1487,13 @@ void PlanPanel::installIniHandler() {
         auto* self = static_cast<PlanPanel*>(entry);
         const std::string l(line);
         if (l.rfind("library=", 0) == 0) { self->libraryDir = l.substr(8); self->libraryScannedAt = -1e9; }
+        if (l.rfind("show=", 0) == 0) self->show = (Show)std::clamp(std::atoi(l.c_str() + 5), 0, 2);
     };
     h.WriteAllFn = [](ImGuiContext*, ImGuiSettingsHandler* hd, ImGuiTextBuffer* out) {
         auto* self = static_cast<PlanPanel*>(hd->UserData);
         out->appendf("[%s][State]\n", hd->TypeName);
         out->appendf("library=%s\n", self->libraryDir.c_str());
+        out->appendf("show=%d\n", (int)self->show);
         out->append("\n");
     };
     ImGui::AddSettingsHandler(&h);
@@ -1521,11 +1707,10 @@ void PlanPanel::drawLibrary() {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Library folder: %s\nEach subfolder is a category", root.c_str());
         ImGui::SameLine(0, 2);
         if (ImGui::SmallButton("...##libdir")) {
-            nfdchar_t* out = nullptr;
+            std::string out;
             const std::string start = root.empty() ? defaultDir() : root;
-            if (NFD_PickFolder(start.empty() ? nullptr : start.c_str(), &out) == NFD_OKAY) {
+            if (editor_os::pickFolderDialog(start.empty() ? nullptr : start.c_str(), out)) {
                 libraryDir = std::filesystem::absolute(out).lexically_normal().string();
-                free(out);
                 ImGui::MarkIniSettingsDirty();
                 rescanLibrary(true);
             }
@@ -1688,12 +1873,11 @@ void PlanPanel::drawProperties() {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("A plan whose outlines are the profile: x out from the face, y up from Base");
             ImGui::SameLine(0, 2);
             if (ImGui::SmallButton("...##profile")) {
-                nfdchar_t* out = nullptr;
+                std::string out;
                 const std::string dir = defaultDir();
-                if (NFD_OpenDialog("plan", dir.empty() ? nullptr : dir.c_str(), &out) == NFD_OKAY) {
+                if (editor_os::openFileDialog("plan", dir.empty() ? nullptr : dir.c_str(), out)) {
                     pushUndo();
                     e->ref = relativeRefPath(baseDir(), std::filesystem::absolute(out).lexically_normal().string());
-                    free(out);
                     markChanged();
                 }
             }
@@ -1777,12 +1961,11 @@ void PlanPanel::drawProperties() {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Relative to this plan's folder");
         ImGui::SameLine(0, 2);
         if (ImGui::SmallButton("...##ref")) {
-            nfdchar_t* out = nullptr;
+            std::string out;
             const std::string dir = defaultDir();
-            if (NFD_OpenDialog("plan", dir.empty() ? nullptr : dir.c_str(), &out) == NFD_OKAY) {
+            if (editor_os::openFileDialog("plan", dir.empty() ? nullptr : dir.c_str(), out)) {
                 pushUndo();
                 e->ref = relativeRefPath(baseDir(), std::filesystem::absolute(out).lexically_normal().string());
-                free(out);
                 markChanged();
             }
         }
@@ -1827,12 +2010,11 @@ void PlanPanel::drawProperties() {
         track(inputString("File", e->ref));
         ImGui::SameLine(0, 2);
         if (ImGui::SmallButton("...##img")) {
-            nfdchar_t* out = nullptr;
+            std::string out;
             const std::string dir = defaultDir();
-            if (NFD_OpenDialog("png", dir.empty() ? nullptr : dir.c_str(), &out) == NFD_OKAY) {
+            if (editor_os::openFileDialog("png", dir.empty() ? nullptr : dir.c_str(), out)) {
                 pushUndo();
                 e->ref = relativeRefPath(baseDir(), std::filesystem::absolute(out).lexically_normal().string());
-                free(out);
                 markChanged();
             }
         }
@@ -2008,10 +2190,55 @@ void PlanPanel::canvasInput(bool hovered, bool active) {
     // Las demás herramientas.
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !spacePan) clickTool(cursor, ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left));
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        if (draft.size() >= 2 && (tool == Tool::Line || tool == Tool::Outline)) finishDraft(false);
+        if (draft.size() >= 2 && (tool == Tool::Line || tool == Tool::Outline || tool == Tool::Road)) finishDraft(false);
         else cancelDraft();
     }
     (void)active;
+}
+
+
+// ── The roads' stones (plan_roads.h), zoomed in: what the game lays, cut at the crossings ──────────────────────────────
+void PlanPanel::drawRoadStones(ImDrawList* dl) {
+    if (level < 0 || level >= (int)plan.levels.size()) return;
+    const Level& L = plan.levels[(size_t)level];
+    if (roadCacheRev != revision || roadCacheLevel != level) {
+        roadCache = layoutRoadAxes(plan, L);
+        roadCacheRev = revision;
+        roadCacheLevel = level;
+    }
+    if (roadCache.empty() || zoom < 6.0) return;   // a stone of 40 cm under ~3 px: the band says it all
+    const Vec2 a = toWorld(canvasX, canvasY), b = toWorld(canvasX + canvasW, canvasY + canvasH);
+    const Vec2 lo{ std::min(a.x, b.x), std::min(a.y, b.y) }, hi{ std::max(a.x, b.x), std::max(a.y, b.y) };
+    std::vector<ImVec2> sp;
+    for (size_t ri = 0; ri < roadCache.size(); ++ri) {
+        RoadLayout& r = roadCache[ri];
+        if (r.mats.empty()) continue;
+        // The stretches of its axis in view (with its width): the s ranges to draw.
+        const double reach = 0.5 * r.width + 1.0;
+        std::vector<std::pair<double, double>> spans;
+        for (size_t i = 0; i + 1 < r.axis.size(); ++i) {
+            const Vec2 p = r.axis[i], q = r.axis[i + 1];
+            if (std::max(p.x, q.x) + reach < lo.x || std::min(p.x, q.x) - reach > hi.x ||
+                std::max(p.y, q.y) + reach < lo.y || std::min(p.y, q.y) - reach > hi.y) continue;
+            if (!spans.empty() && spans.back().second >= r.S[i] - 1e-9) spans.back().second = r.S[i + 1];
+            else spans.push_back({ r.S[i], r.S[i + 1] });
+        }
+        if (spans.empty()) continue;
+        if (!r.laid) layRoadPieces(roadCache, ri, plan);   // the earlier roads' axes are all it needs
+        for (int pass = 0; pass < 2; ++pass)   // the bed first, the stones over it
+        for (const auto& [s0, s1] : spans) {
+            auto it = std::lower_bound(r.pieces.begin(), r.pieces.end(), s0 - 4.0, [](const RoadPiece& p, double s) { return p.centerS() < s; });
+            for (; it != r.pieces.end() && it->centerS() <= s1 + 4.0; ++it) {
+                if ((it->mat == 0) != (pass == 0)) continue;
+                const RoadMaterial& m = r.mats[it->mat];
+                sp.clear();
+                for (const Vec2& v : r.outline(*it)) { float x, y; toScreen(v, x, y); sp.push_back(ImVec2(x, y)); }
+                if (sp.size() < 3) continue;
+                dl->AddConvexPolyFilled(sp.data(), (int)sp.size(), col32(m.color));
+                if (it->mat != 0 && zoom >= 25.0) dl->AddPolyline(sp.data(), (int)sp.size(), IM_COL32(60, 55, 50, 90), ImDrawFlags_Closed, 1.0f);
+            }
+        }
+    }
 }
 
 void PlanPanel::drawCanvas() {
@@ -2282,6 +2509,7 @@ void PlanPanel::drawCanvas() {
         const uint32_t h = pickElement(plan, level, toWorld(ImGui::GetIO().MousePos.x, ImGui::GetIO().MousePos.y), 5.0 / zoom);
         if (h && !isSelected(h)) if (const Element* e = plan.find(h)) outline(*e, kHover, 3.0f);
     }
+    drawRoadStones(dl);
     for (uint32_t id : selection)
         if (const Element* e = plan.find(id)) {
             outline(*e, kAccent, 2.0f);
@@ -2304,6 +2532,16 @@ void PlanPanel::drawCanvas() {
         std::vector<Vec2> prev = draft;
         if (tool == Tool::Rect && !draft.empty()) prev = { draft[0], { cursor.x, draft[0].y }, cursor, { draft[0].x, cursor.y }, draft[0] };
         else if (tool != Tool::Point && tool != Tool::Text && tool != Tool::Opening) prev.push_back(cursor);
+        if (tool == Tool::Road && prev.size() >= 2) {   // the road as it will lie: its turned axis and its sides
+            Element tmp; tmp.kind = Kind::Line; tmp.pts = prev; tmp.thickness = std::max(1.0, toolRoadWidth); tmp.data["road"] = "draft";
+            if (toolRoadRadius > 0.0) tmp.data["radius"] = std::to_string(toolRoadRadius);
+            const RoadLayout r = roadAxis(plan, tmp);
+            for (const double o : { -0.5 * tmp.thickness, 0.5 * tmp.thickness }) {
+                pts.clear();
+                for (size_t k = 0; k < r.axis.size(); ++k) { float sx, sy; toScreen(r.axis[k] + r.normal[k] * o, sx, sy); pts.push_back(ImVec2(sx, sy)); }
+                if (pts.size() >= 2) dl->AddPolyline(pts.data(), (int)pts.size(), kDraft, 1.5f, 0);
+            }
+        }
         if (tool == Tool::Line && toolThickness > 0.0 && prev.size() >= 2) {
             Element tmp; tmp.kind = Kind::Line; tmp.pts = prev; tmp.thickness = toolThickness;
             for (const auto& ed : lineBand(tmp, {}).edges) {
@@ -2416,13 +2654,12 @@ void PlanPanel::drawPdfPopup() {
     ImGui::InputText("File", pdfPath, sizeof pdfPath);
     ImGui::SameLine();
     if (ImGui::Button("...")) {
-        nfdchar_t* out = nullptr;
+        std::string out;
         const std::string dir = defaultDir();
-        if (NFD_SaveDialog("pdf", dir.empty() ? nullptr : dir.c_str(), &out) == NFD_OKAY) {
+        if (editor_os::saveFileDialog("pdf", dir.empty() ? nullptr : dir.c_str(), out)) {
             std::string s = out;
             if (std::filesystem::path(s).extension() != ".pdf") s += ".pdf";
             std::snprintf(pdfPath, sizeof pdfPath, "%s", s.c_str());
-            free(out);
         }
     }
     if (ImGui::Button("Export", ImVec2(120, 0))) {

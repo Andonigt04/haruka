@@ -120,7 +120,8 @@ private:
     // Play mode
     bool isPlayMode = false;
     float playModeTime = 0.0f;
-    std::string playModeBackupPath = "/tmp/haruka_playmode_backup.scene";
+    // The system temp dir (/tmp on Linux, %TEMP% on Windows).
+    std::string playModeBackupPath = (std::filesystem::temp_directory_path() / "haruka_playmode_backup.scene").string();
     void* gameLibHandle = nullptr;
     Haruka::Core::GameInterface* gameInterface = nullptr;
     void updatePlayMode(float dt);

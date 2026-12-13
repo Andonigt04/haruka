@@ -25,12 +25,12 @@ endif()
 #   Otro local:    cmake -B build -DHARUKA_ENGINE_LOCAL=/ruta/al/motor
 #   Otra rama:     cmake -B build -DBRANCH_NAME=otra-rama
 # =====================================================================================
-# El motor SOLO hace falta para el backend de Haruka (src/backends/haruka): el núcleo del editor
-# compila su propio ImGui/glad/nfd (third_party/) y no enlaza ningún motor. Con
-# -DHARUKA_EDITOR_BACKEND_HARUKA=OFF ni se descarga: sale un editor sin motor.
+# El motor se COMPILA solo para el backend de Haruka (src/backends/haruka): el núcleo del editor compila su
+# propio ImGui/glad (third_party/) y no enlaza ningún motor. Pero sus fuentes se traen SIEMPRE: el motor es
+# quien descarga y compila las librerías (cmake/HarukaDependencies.cmake), las mismas en Linux y Windows, y el
+# editor usa esas (SDL3, json, zlib). Con -DHARUKA_EDITOR_BACKEND_HARUKA=OFF el motor no se compila.
 # =====================================================================================
 option(HARUKA_EDITOR_BACKEND_HARUKA "Compila el backend de haruka-cpp (trae el motor)" ON)
-if(HARUKA_EDITOR_BACKEND_HARUKA)
 include(FetchContent)
 
 # Engine shader output dir consumed by haruka-cpp CMake. Va a bin/assets/shaders para
@@ -48,22 +48,32 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../haruka-cpp/CMakeLists.txt")
 endif()
 set(HARUKA_ENGINE_LOCAL "${_default_engine_local}" CACHE PATH "Ruta a un motor LOCAL (vacío = descargar de GitHub)")
 
+# Without the backend only the sources are wanted: SOURCE_SUBDIR points at a folder with no CMakeLists.txt, so
+# FetchContent brings the engine but does not build it.
+if(HARUKA_EDITOR_BACKEND_HARUKA)
+    set(_eng_subdir "")
+else()
+    set(_eng_subdir "cmake")
+endif()
 if(HARUKA_ENGINE_LOCAL)
     get_filename_component(_eng_abs "${HARUKA_ENGINE_LOCAL}" ABSOLUTE)
     message(STATUS "HarukaEngine: LOCAL @ ${_eng_abs}")
-    FetchContent_Declare(haruka_engine SOURCE_DIR "${_eng_abs}")
+    FetchContent_Declare(haruka_engine SOURCE_DIR "${_eng_abs}" SOURCE_SUBDIR "${_eng_subdir}")
 else()
     message(STATUS "HarukaEngine: REMOTO (GitHub @ ${BRANCH_NAME})")
     FetchContent_Declare(
         haruka_engine
         GIT_REPOSITORY https://github.com/Andonigt04/haruka-cpp.git
         GIT_TAG        ${BRANCH_NAME}
+        SOURCE_SUBDIR  "${_eng_subdir}"
     )
 endif()
 
 FetchContent_MakeAvailable(haruka_engine)
 
 set(ENGINE_ROOT "${haruka_engine_SOURCE_DIR}")
+
+if(HARUKA_EDITOR_BACKEND_HARUKA)
 
 # ImGuizmo (gizmos del viewport): submódulo git propio del editor; lo usa solo el backend.
 set(IMGUIZMO_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/ImGuizmo/src")
@@ -100,29 +110,34 @@ set(HARUKA_PRIVATE_DIR "${CMAKE_INSTALL_LIBDIR}/haruka-editor")
 # =====================================================================================
 # --- Editor ---
 # =====================================================================================
-# El editor son DOS cosas que no se enlazan entre sí (ver src/backend/engine_backend.h):
-#   * NÚCLEO (src/ menos src/backends/), el ejecutable: ventana, ImGui, menús, paneles genéricos,
-#     plugins. Compila SU ImGui/glad/nfd (third_party/, ver VENDORED.md) y no enlaza ningún motor.
-#     `check_core_engine_free` comprueba en cada build que no nombra nada del motor.
-#   * BACKEND de haruka-cpp (src/backends/haruka/), un .so en bin/backends que el núcleo CARGA
-#     al arrancar. Es lo único que enlaza libHarukaEngine.so.
-#
-# ⚠️ ENABLE_EXPORTS: el ejecutable exporta sus símbolos, y por eso el backend, el motor y los
-# plugins usan ESTE ImGui (y glad y nfd) y no las copias de libHarukaEngine.so: el enlazador
-# dinámico resuelve primero contra el ejecutable. Un solo contexto ImGui y una sola tabla de
-# funciones GL para todos. Requiere la misma versión de ImGui: el backend lo comprueba al cargarse.
-file(GLOB_RECURSE EDITOR_SOURCES CONFIGURE_DEPENDS "src/*.cpp")
-list(FILTER EDITOR_SOURCES EXCLUDE REGEX "/src/backends/")
-# main.cpp se añade explícitamente abajo (el glob lo recogería y duplicaría el símbolo main).
-list(REMOVE_ITEM EDITOR_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
-
+# The editor is TWO things that do not link each other (see src/backend/engine_backend.h): the CORE, the executable
+# (src/CMakeLists.txt), and the BACKENDS it loads (src/backends/<name>/CMakeLists.txt). Every folder declares its own
+# targets and sources: the core's subfolders (src/commands, panels, plans…), the backends, tests/plans, tools/plan_fix,
+# tools/mock_engine, plugins/example_panel.
+set(HARUKA_EDITOR_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
 set(EDITOR_THIRD_PARTY "${CMAKE_CURRENT_SOURCE_DIR}/third_party")
 
-find_package(SDL3 REQUIRED)
-find_package(nlohmann_json 3 REQUIRED)
-find_package(ZLIB REQUIRED)   # PNG de las vistas previas de los planos
-find_package(PkgConfig REQUIRED)
-pkg_check_modules(GTK3 REQUIRED IMPORTED_TARGET gtk+-3.0)   # nfd_gtk
+# The libraries: the engine's module downloads and builds them (the same targets the engine uses, one copy each).
+include("${ENGINE_ROOT}/cmake/HarukaDependencies.cmake")
+include("${ENGINE_ROOT}/cmake/HarukaGame.cmake")   # haruka_game_runtime / haruka_install_shared_dependencies
+haruka_dependencies(SDL3 JSON ZLIB)   # zlib: PNG de las vistas previas de los planos
+# The file dialogs are SDL3's (src/os/file_dialog.h): nothing else to find.
+
+# MSVC: UTF-8 sources (Spanish comments/strings), standard C++, no min/max macros.
+if(MSVC)
+    add_compile_options(/utf-8 /permissive- /Zc:__cplusplus /Zc:preprocessor /bigobj /MP)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+endif()
+
+# The remote backend talks to an engine process through a Unix socket (fork + AF_UNIX): Linux only for now.
+if(WIN32)
+    set(_remote_default OFF)
+else()
+    set(_remote_default ON)
+endif()
+option(HARUKA_EDITOR_BACKEND_REMOTE "Compila el backend remoto y el motor simulado" ${_remote_default})
+option(HARUKA_EDITOR_TESTS "Compila los tests sin ventana (haruka_plan_tests)" ON)
+option(HARUKA_EDITOR_EXAMPLE_PLUGIN "Compila plugins/example_panel en bin/plugins" ON)
 
 option(BUILD_EDITOR "Build Haruka Editor" ON)
 if(BUILD_EDITOR)
@@ -131,156 +146,32 @@ if(BUILD_EDITOR)
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_core_engine_free.cmake
         COMMENT "Comprobando que el nucleo del editor no depende del motor")
 
-    # OBJECT y no STATIC: de una estática solo se enlazan los objetos que el núcleo usa, y lo que
-    # use SOLO el motor (p. ej. imgui_tables) se resolvería contra la copia del motor, con OTRO
-    # contexto. Así entra entero y el ejecutable exporta ImGui completo.
-    add_library(HarukaEditorThirdParty OBJECT
-        ${EDITOR_THIRD_PARTY}/imgui/imgui.cpp
-        ${EDITOR_THIRD_PARTY}/imgui/imgui_draw.cpp
-        ${EDITOR_THIRD_PARTY}/imgui/imgui_tables.cpp
-        ${EDITOR_THIRD_PARTY}/imgui/imgui_widgets.cpp
-        ${EDITOR_THIRD_PARTY}/imgui/imgui_demo.cpp
-        ${EDITOR_THIRD_PARTY}/imgui/backends/imgui_impl_sdl3.cpp
-        ${EDITOR_THIRD_PARTY}/imgui/backends/imgui_impl_opengl3.cpp
-        ${EDITOR_THIRD_PARTY}/glad/src/glad.c
-        ${EDITOR_THIRD_PARTY}/nativefiledialog/src/nfd_common.c
-        ${EDITOR_THIRD_PARTY}/nativefiledialog/src/nfd_gtk.c
-    )
-    target_include_directories(HarukaEditorThirdParty PUBLIC
-        ${EDITOR_THIRD_PARTY}/imgui
-        ${EDITOR_THIRD_PARTY}/imgui/backends
-        ${EDITOR_THIRD_PARTY}/glad/include
-        ${EDITOR_THIRD_PARTY}/nativefiledialog/src/include
-    )
-    target_link_libraries(HarukaEditorThirdParty PUBLIC SDL3::SDL3 PkgConfig::GTK3)
+    add_subdirectory(third_party)               # HarukaEditorThirdParty: the editor's ImGui/glad
 
-    add_executable(HarukaEditor
-        src/main.cpp
-        ${EDITOR_SOURCES}
-    )
-    add_dependencies(HarukaEditor check_core_engine_free)
-    target_include_directories(HarukaEditor PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(HarukaEditor PRIVATE
-        HarukaEditorThirdParty SDL3::SDL3 PkgConfig::GTK3 nlohmann_json::nlohmann_json ZLIB::ZLIB ${CMAKE_DL_LIBS})
-
-    target_compile_definitions(HarukaEditor PRIVATE
-        HARUKA_EDITOR
-        HARUKA_HAS_NFD=1
-        # Dónde busca el editor INSTALADO un SDK de motor (lo puebla otro paquete, un enlace
-        # o el propio usuario). Absoluto y fijado al configurar, no derivado del ejecutable:
-        # contar "../.." desde el binario se rompe en cuanto cambia el libdir (lib vs lib64).
-        HARUKA_EDITOR_ENGINE_DIR="${CMAKE_INSTALL_FULL_DATADIR}/haruka-editor/engine"
-    )
-    if(HARUKA_EDITOR_BACKEND_HARUKA)
-        # Motor con el que se compiló: ÚLTIMO recurso de la búsqueda que hace EngineSdk
-        # (src/engine_sdk.h), para que el build de desarrollo siga encontrando ../haruka-cpp
-        # sin configurar nada. En un editor instalado esta ruta no existe y se descarta.
-        target_compile_definitions(HarukaEditor PRIVATE HARUKA_ENGINE_ROOT="${haruka_engine_SOURCE_DIR}")
+    add_subdirectory(src)                       # the core and its backends
+    if(HARUKA_EDITOR_BACKEND_REMOTE)
+        add_subdirectory(tools/mock_engine)
     endif()
-
-    set_target_properties(HarukaEditor PROPERTIES
-        ENABLE_EXPORTS           ON                 # ver arriba: ImGui/glad/nfd para todos
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    if(HARUKA_EDITOR_BACKEND_HARUKA)
-        file(GLOB_RECURSE HARUKA_BACKEND_SOURCES CONFIGURE_DEPENDS "src/backends/haruka/*.cpp")
-        add_library(haruka_backend MODULE
-            ${HARUKA_BACKEND_SOURCES}
-            ${IMGUIZMO_DIR}/ImGuizmo.cpp
-        )
-        target_include_directories(haruka_backend PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src
-            ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/haruka
-            ${IMGUIZMO_DIR}
-        )
-        # Enlaza el motor y NADA del núcleo: lo que use del editor (PanelRegistry,
-        # CommandHistory, ImGui) lo resuelve al cargarse contra el ejecutable.
-        target_link_libraries(haruka_backend PRIVATE HarukaEngine)
-        target_compile_definitions(haruka_backend PRIVATE HARUKA_EDITOR HARUKA_HAS_NFD=1)
-        set_target_properties(haruka_backend PROPERTIES
-            PREFIX ""                                          # haruka_backend.so
-            LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/backends"
-            # libHarukaEngine.so: en la raíz del build al compilar, en ../lib instalado.
-            BUILD_RPATH   "${CMAKE_BINARY_DIR}"
-            INSTALL_RPATH "$ORIGIN/../lib")
-        add_dependencies(HarukaEditor haruka_backend)
+    if(HARUKA_EDITOR_TESTS)                     # the plans without a window: their tests and the fix/export tool
+        set(HARUKA_PLANS_CORE_SOURCES
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_model.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_geometry.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_drawing.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_pdf.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_raster.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_library.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_mesh.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_gltf.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_elevation.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_game.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_roads.cpp
+            ${HARUKA_EDITOR_SRC_DIR}/plans/plan_view3d.cpp)
+        add_subdirectory(tests/plans)
+        add_subdirectory(tools/plan_fix)
     endif()
-endif()
-
-# =====================================================================================
-# --- Tests de los planos (sin ventana) ---
-# El modelo, la geometría, la vista previa (PNG) y el PDF de los planos (src/plans) no necesitan ImGui ni ventana: se prueban aquí.
-# `haruka_plan_tests [carpeta]` deja en la carpeta un plano y su PDF de ejemplo.
-# =====================================================================================
-option(HARUKA_EDITOR_TESTS "Compila los tests sin ventana (haruka_plan_tests)" ON)
-if(BUILD_EDITOR AND HARUKA_EDITOR_TESTS)
-    add_executable(haruka_plan_tests
-        tests/plans/plan_tests.cpp
-        src/plans/plan_model.cpp
-        src/plans/plan_geometry.cpp
-        src/plans/plan_drawing.cpp
-        src/plans/plan_pdf.cpp
-        src/plans/plan_raster.cpp
-        src/plans/plan_library.cpp
-        src/plans/plan_mesh.cpp
-        src/plans/plan_gltf.cpp
-        src/plans/plan_elevation.cpp
-        src/plans/plan_game.cpp)
-    target_include_directories(haruka_plan_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-    target_link_libraries(haruka_plan_tests PRIVATE nlohmann_json::nlohmann_json ZLIB::ZLIB)
-    set_target_properties(haruka_plan_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/tests")
-endif()
-
-# =====================================================================================
-# --- Backend remoto + motor simulado ---
-# El modelo de cómo se conecta el editor a un motor en OTRO proceso (Unreal, O3DE): protocolo por
-# socket en src/backends/remote/remote_protocol.h. No necesita haruka-cpp. El motor simulado
-# (tools/mock_engine) implementa el protocolo para probar el editor sin ningún motor instalado.
-# Para usarlo: HARUKA_EDITOR_BACKEND=bin/backends/remote_backend.so (el cargador elige por orden
-# alfabético y haruka_backend.so va antes).
-# =====================================================================================
-option(HARUKA_EDITOR_BACKEND_REMOTE "Compila el backend remoto y el motor simulado" ON)
-if(BUILD_EDITOR AND HARUKA_EDITOR_BACKEND_REMOTE)
-    find_package(Threads REQUIRED)
-    add_executable(haruka_mock_engine tools/mock_engine/mock_engine.cpp)
-    target_include_directories(haruka_mock_engine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/remote)
-    target_link_libraries(haruka_mock_engine PRIVATE nlohmann_json::nlohmann_json)
-    set_target_properties(haruka_mock_engine PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/tools")
-
-    add_library(remote_backend MODULE
-        src/backends/remote/remote_backend.cpp
-        src/backends/remote/remote_client.cpp)
-    target_include_directories(remote_backend PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/remote
-        ${EDITOR_THIRD_PARTY}/imgui
-        ${EDITOR_THIRD_PARTY}/glad/include)
-    # Ni motor, ni ImGui, ni glad: ImGui, las funciones GL y PanelRegistry los pone el editor.
-    target_link_libraries(remote_backend PRIVATE nlohmann_json::nlohmann_json Threads::Threads)
-    set_target_properties(remote_backend PROPERTIES
-        PREFIX ""
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/backends")
-    add_dependencies(HarukaEditor remote_backend haruka_mock_engine)
-endif()
-
-# =====================================================================================
-# --- Plugin de ejemplo ---
-# Plantilla de plugin (src/plugins/haruka_editor_plugin.h). NO enlaza el motor ni ImGui: solo
-# necesita `imgui.h` (el MISMO que el editor) y resuelve ImGui al cargarse dentro del editor.
-# Va a bin/plugins, que es uno de los directorios donde el editor busca al arrancar.
-# =====================================================================================
-option(HARUKA_EDITOR_EXAMPLE_PLUGIN "Compila plugins/example_panel en bin/plugins" ON)
-if(BUILD_EDITOR AND HARUKA_EDITOR_EXAMPLE_PLUGIN)
-    add_library(example_panel MODULE plugins/example_panel/example_panel.cpp)
-    target_include_directories(example_panel PRIVATE
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/plugins"
-        "${EDITOR_THIRD_PARTY}/imgui")
-    set_target_properties(example_panel PROPERTIES
-        PREFIX ""                                   # example_panel.so: el nombre es el del plugin
-        CXX_VISIBILITY_PRESET hidden                # solo salen los símbolos del contrato
-        LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/plugins")
-    add_dependencies(HarukaEditor example_panel)
+    if(HARUKA_EDITOR_EXAMPLE_PLUGIN)
+        add_subdirectory(plugins/example_panel)
+    endif()
 endif()
 
 # =====================================================================================
@@ -300,9 +191,39 @@ endif()
 
 if(BUILD_EDITOR AND RELEASE)
     install(TARGETS HarukaEditor RUNTIME DESTINATION "${_haruka_root}")
+    # SDL3 (and with the backend OpenAL): built by the engine's dependency module, so they ship with the editor —
+    # next to the exe on Windows, in lib/ on Linux (the exe's and the engine's RPATH look there).
+    if(WIN32)
+        haruka_install_shared_dependencies("${_haruka_root}")
+    else()
+        haruka_install_shared_dependencies("${_haruka_root}/lib")
+    endif()
     if(HARUKA_EDITOR_BACKEND_HARUKA)
         install(TARGETS haruka_backend LIBRARY DESTINATION "${_haruka_root}/backends")
+        if(WIN32)
+            # Windows: the engine DLL and the shared libraries it links next to HarukaEditor.exe (no RPATH;
+            # copied into bin/ at build time, see haruka_game_runtime).
+            install(TARGETS HarukaEngine RUNTIME DESTINATION "${_haruka_root}")
+            install(DIRECTORY "${CMAKE_BINARY_DIR}/bin/" DESTINATION "${_haruka_root}"
+                    FILES_MATCHING PATTERN "*.dll"
+                    PATTERN "backends" EXCLUDE PATTERN "plugins" EXCLUDE PATTERN "tests" EXCLUDE PATTERN "tools" EXCLUDE)
+            set(CMAKE_INSTALL_SYSTEM_RUNTIME_DESTINATION "${_haruka_root}")
+            include(InstallRequiredSystemLibraries)   # vcruntime140.dll & co.
+            # The engine SDK in <install>/engine, where EngineSdk looks first (next to the exe): the
+            # installed editor builds a project's game from these sources (cmake + MSVC on the machine).
+            option(HARUKA_EDITOR_BUNDLE_ENGINE "Ship the engine sources with the Windows installer" ON)
+            if(HARUKA_EDITOR_BUNDLE_ENGINE)
+                foreach(_d cmake src third_party external assets template tools)
+                    install(DIRECTORY "${haruka_engine_SOURCE_DIR}/${_d}" DESTINATION "${_haruka_root}/engine"
+                            PATTERN ".git" EXCLUDE PATTERN "build*" EXCLUDE)
+                endforeach()
+                install(FILES "${haruka_engine_SOURCE_DIR}/CMakeLists.txt" "${haruka_engine_SOURCE_DIR}/LICENSE"
+                              "${haruka_engine_SOURCE_DIR}/NOTICE"
+                        DESTINATION "${_haruka_root}/engine")
+            endif()
+        else()
         install(TARGETS HarukaEngine LIBRARY DESTINATION "${_haruka_root}/lib")
+        endif()
         install(DIRECTORY "${SHADER_OUT_DIR}/" DESTINATION "${_haruka_root}/assets/shaders" OPTIONAL
             FILES_MATCHING
             PATTERN "*.spv"
@@ -356,7 +277,22 @@ set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Editor de escenas y juegos para el motor Haruka")
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/Andonigt04/haruka-cpp")
 set(CPACK_PACKAGE_CONTACT "Haruka <andonigt04@gmail.com>")
+if(WIN32)
+    # Windows: an NSIS .exe installer (Start-menu + desktop shortcut, uninstaller in "Apps").
+    # `cpack -G NSIS -C Release` after a RELEASE build; needs NSIS (nsis.sourceforge.io).
+    set(CPACK_GENERATOR "NSIS;ZIP")
+    set(CPACK_PACKAGE_INSTALL_DIRECTORY "Haruka Editor")
+    set(CPACK_NSIS_PACKAGE_NAME "Haruka Editor")
+    set(CPACK_NSIS_DISPLAY_NAME "Haruka Editor")
+    set(CPACK_NSIS_EXECUTABLES_DIRECTORY ".")
+    set(CPACK_PACKAGE_EXECUTABLES "HarukaEditor;Haruka Editor")
+    set(CPACK_CREATE_DESKTOP_LINKS "HarukaEditor")
+    set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+    set(CPACK_NSIS_INSTALLED_ICON_NAME "HarukaEditor.exe")
+    set(CPACK_NSIS_MANIFEST_DPI_AWARE ON)
+else()
 set(CPACK_GENERATOR "ZIP;DEB")
+endif()
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Haruka")
 set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-${CMAKE_SYSTEM_PROCESSOR}")
 
@@ -365,7 +301,7 @@ set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0")
 set(CPACK_RPM_PACKAGE_GROUP "Development/Tools")
 set(CPACK_RPM_PACKAGE_URL "${CPACK_PACKAGE_HOMEPAGE_URL}")
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
-# Las dependencias (SDL3, assimp, openal, gtk3…) las deduce rpm del ELF; declararlas a mano
+# Las dependencias (SDL3, assimp, openal…) las deduce rpm del ELF; declararlas a mano
 # solo sirve para que se queden desfasadas. Sí hace falta cmake+gcc: el editor COMPILA los
 # proyectos del usuario llamando al build.sh del motor, y sin toolchain "Compilar" falla.
 set(CPACK_RPM_PACKAGE_REQUIRES "cmake, gcc-c++, make")

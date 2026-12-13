@@ -50,6 +50,19 @@ struct Material {
     std::string texture;               ///< ruta de la imagen (para el modo color y el 3D); vacía = sin textura
                                        ///< relative to the plan's folder; a PNG, or a source the editor's backend bakes (e.g. a .graph)
     double      textureSize = 1.0;     ///< metres on the ground of one tile of the texture
+    /// The unit a wall of this material is LAID with (bricks, ashlar, planks): the wall is built piece by piece in courses,
+    /// not as one block (plan_mesh.h). `len` × `height` is the module (piece + joint); 0 = not laid in pieces (cast,
+    /// rendered, earth…). Like the game's construction materials (Survival assets/data/buildings/materials.json).
+    struct Unit {
+        double len = 0.0, height = 0.0;    ///< module along the wall and course height (m), joint included
+        double joint = 0.01;               ///< mortar joint (m); 0 = dry laid, the pieces touch
+        bool   bond = true;                ///< every other course shifted half a piece (running bond)
+        std::string mortar = "mortar";     ///< the joint's material (a material id of the plan, or the default palette's)
+        bool laid() const { return len > 1e-3 && height > 1e-3; }
+    } unit;
+    /// A FINISH over a laid wall (plaster, render): the material the wall is built with behind it (a material id with a
+    /// unit). A wall in this material is that masonry with 2 cm of this on the face. Empty = a solid block.
+    std::string core;
 };
 
 enum class Kind : uint8_t {

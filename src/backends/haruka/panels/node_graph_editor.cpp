@@ -19,7 +19,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
-#include <nfd.h>
+#include "os/file_dialog.h"
 #include <iostream>
 
 namespace fs = std::filesystem;
@@ -513,10 +513,9 @@ void NodeGraphEditorPanel::renderToolbar() {
     // A graph as its own file: a plan material (or anything else) can use it as a texture, baked on demand.
     ImGui::SameLine();
     if (ImGui::Button("Save graph...")) {
-        nfdchar_t* out = nullptr;
-        if (NFD_SaveDialog("graph", projectPath.empty() ? nullptr : projectPath.c_str(), &out) == NFD_OKAY) {
+        std::string out;
+        if (editor_os::saveFileDialog("graph", projectPath.empty() ? nullptr : projectPath.c_str(), out)) {
             std::string p = out;
-            free(out);
             if (fs::path(p).extension() != ".graph") p += ".graph";
             nlohmann::json j = serializeGraph();
             j["format"] = "haruka-graph";
@@ -526,13 +525,12 @@ void NodeGraphEditorPanel::renderToolbar() {
     }
     ImGui::SameLine();
     if (ImGui::Button("Load graph...")) {
-        nfdchar_t* out = nullptr;
-        if (NFD_OpenDialog("graph", projectPath.empty() ? nullptr : projectPath.c_str(), &out) == NFD_OKAY) {
+        std::string out;
+        if (editor_os::openFileDialog("graph", projectPath.empty() ? nullptr : projectPath.c_str(), out)) {
             std::ifstream f(out);
             nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
             if (j.is_discarded() || !j.is_object()) previewStatus = std::string("Not a graph: ") + out;
             else { deserializeGraph(j); fitView(); markDirty(); }
-            free(out);
         }
     }
 

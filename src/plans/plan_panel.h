@@ -21,6 +21,8 @@
 #include "plans/plan_pdf.h"
 
 #include "plans/plan_raster.h"
+#include "plans/plan_view3d.h"
+#include "plans/plan_roads.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -34,6 +36,17 @@
 struct ImTextureData;
 struct ImDrawList;
 struct ImDrawCmd;
+
+/// Who draws the panel's 3D view (the editor that owns the GPU; the panel has no graphics API). `setScene` hands over
+/// the plan's mesh (any thread may have built it; it is called from the UI thread); `render` draws it into an image of
+/// `width` × `height` pixels with `viewProj` (column-major, plan axes minus the data's origin) and a sun along `sunDir`,
+/// and returns the image as an ImTextureID (0 = nothing). Called while the panel is drawn, with the context current.
+class PlanView3DHost {
+public:
+    virtual ~PlanView3DHost() = default;
+    virtual void     setScene(std::shared_ptr<const plans::View3DData> data) = 0;
+    virtual uint64_t render(int width, int height, const float viewProj[16], const float sunDir[3]) = 0;
+};
 
 class PlanPanel {
 public:
@@ -68,9 +81,11 @@ public:
     /// that owns it does). Without them textured fills are drawn in their texture's mean colour.
     using DrawCallback = void (*)(const ImDrawList*, const ImDrawCmd*);
     void setRepeatSampler(DrawCallback set, DrawCallback reset) { repeatOn = set; repeatOff = reset; }
+    /// The 3D view's renderer. Without it the 3D view says so and only the 2D works.
+    void setView3DHost(PlanView3DHost* host) { view3DHost = host; view3d.uploaded = 0; }
 
 private:
-    enum class Tool { Select, Line, Outline, Rect, Opening, Point, Text, Dimension, Ref, Measure };
+    enum class Tool { Select, Line, Outline, Rect, Opening, Point, Text, Dimension, Ref, Measure, Road };
 
     // ── Documento ──
     plans::Plan plan;
@@ -112,6 +127,15 @@ private:
     plans::SnapKind cursorSnap = plans::SnapKind::None;
     bool   cursorInCanvas = false;
     double measured = -1.0;
+    // Road (plan_roads.h): a line that is a road — its kind, width, paving, kerb band, how round its corners turn.
+    int    toolRoadKind = 3;           ///< 0 principal · 1 secundaria · 2 general · 3 urbana
+    double toolRoadWidth = 12.0, toolRoadEdgeWidth = 1.2, toolRoadRadius = 0.0;
+    std::string toolRoadMaterial = "paving", toolRoadEdge;
+    // The roads of the level as the game lays them, for drawing their stones zoomed in (axes per revision, pieces lazily).
+    std::vector<plans::RoadLayout> roadCache;
+    uint64_t roadCacheRev = ~0ull;
+    int      roadCacheLevel = -1;
+    void drawRoadStones(ImDrawList* dl);
     std::string toolRefPath;           ///< Referencia: el `.plano` a poner (ruta absoluta)
     int    toolRefLevel = 0;
 
@@ -235,7 +259,7 @@ private:
     plans::DrawOptions drawOptions();     ///< con el resolver y la carpeta
 
     void   export3DDialog();             ///< File → Export to 3D…: picks a folder, writes the models and the scene
-    void   exportGameDialog();           ///< File → Export to game…: models with LODs + settlement.json, anchored on the planet
+    void   exportGameDialog();           ///< File → Export to game…: models with LODs + objects.json (ordinary world objects on the game's planet)
     std::string findGeoRoot(const std::string& planAbs);   ///< a georeferenced plan of the project that contains this one
 
     // ── Template library (left panel): plans placed many times, as references; see plan_library.h ──
@@ -260,6 +284,36 @@ private:
     void   selectInstances(const std::string& absPath);       ///< every reference to it on this level
     bool   createTemplate(const std::string& name, const std::string& category, bool fromSelection);
     std::string libraryLabel(const std::string& absPath) const;   ///< "category/name" if in the library, else the file
+
+    // ── 3D view (toolbar "Show": the 2D plan, the 3D, or both side by side) ──
+    // The whole plan in 3D as a PREVIEW — walls as blocks in their textures (MeshOptions::laid = false; the pieces are the
+    // game model) — turned with the mouse. Built on a worker when the plan changes (after a short pause, so typing a value
+    // does not rebuild on every key).
+    enum class Show { Plan2D = 0, View3D = 1, Both = 2 };
+    Show show = Show::Plan2D;
+    struct View3D {
+        struct Result { std::shared_ptr<const plans::View3DData> data; uint64_t key = 0; double seconds = 0.0; };
+        std::future<Result> job;
+        std::shared_ptr<const plans::View3DData> data;
+        uint64_t built = ~0ull;              ///< key of `data`
+        uint64_t wanted = ~0ull;             ///< key last seen
+        double   wantedAt = 0.0;             ///< when it was first seen (the rebuild waits a moment)
+        uint64_t uploaded = 0;               ///< scene generation handed to the host (0 = none)
+        uint64_t generation = 0;             ///< bumps with each new `data`
+        plans::OrbitCamera cam;
+        bool     fitPending = true;
+        bool     upToLevel = false;          ///< hide the levels above the current one (look into a floor)
+        double   buildSeconds = 0.0;
+        // What the last image was made with: it is redrawn only when one of these changes.
+        float    lastVP[16] = {};
+        int      lastW = 0, lastH = 0;
+        uint64_t lastGeneration = ~0ull;
+        uint64_t image = 0;
+    } view3d;
+    PlanView3DHost* view3DHost = nullptr;
+    uint64_t view3DKey();                    ///< what the 3D depends on: plan, references, textures, level cut
+    void     update3D();
+    void     draw3D();
 
     // ── Partes ──
     void drawMenuBar();

@@ -48,7 +48,8 @@ struct Bin {
 };
 } // namespace
 
-std::vector<uint8_t> writeGlb(const std::vector<Mesh>& meshes, const std::vector<GlbNode>& nodesIn, std::string* error) {
+std::vector<uint8_t> writeGlb(const std::vector<Mesh>& meshes, const std::vector<GlbNode>& nodesIn, std::string* error,
+                              std::map<std::string, int>* materialIndexOut) {
     Bin bin;
     json accessors = json::array(), jmeshes = json::array(), materials = json::array(), images = json::array(), textures = json::array();
     std::map<std::string, int> materialIndex;   // mesh material key → glTF material
@@ -110,8 +111,29 @@ std::vector<uint8_t> writeGlb(const std::vector<Mesh>& meshes, const std::vector
             prims.push_back({ { "attributes", { { "POSITION", ap }, { "NORMAL", an }, { "TEXCOORD_0", at } } }, { "indices", ai },
                               { "material", material(m, p.key) }, { "mode", 4 } });
         }
+        // The pieces' materials: the game draws the baked pieces in these. A material no primitive uses is DROPPED by
+        // importers (Assimp: the indices after it shift), so each gets a primitive of one zero-area triangle.
+        std::set<std::string> used;
+        for (const MeshPart& p : m.parts) if (!p.idx.empty() && !p.pos.empty()) used.insert(p.key);
+        for (const MeshPiece& pc : m.pieces) {
+            if (pc.a.empty() || !used.insert(pc.key).second) continue;
+            float pos[9], nrm[9] = { 0, 1, 0, 0, 1, 0, 0, 1, 0 }, uv[6] = { 0, 0, 0, 0, 0, 0 };
+            toGltf(pc.a[0], pos);
+            for (int k = 3; k < 9; ++k) pos[k] = pos[k % 3];
+            const uint32_t idx[3] = { 0, 1, 2 };
+            const size_t vp = bin.add(pos, sizeof pos, 34962), vn = bin.add(nrm, sizeof nrm, 34962), vt = bin.add(uv, sizeof uv, 34962), vi = bin.add(idx, sizeof idx, 34963);
+            accessors.push_back({ { "bufferView", vp }, { "componentType", 5126 }, { "count", 3 }, { "type", "VEC3" },
+                                  { "min", { pos[0], pos[1], pos[2] } }, { "max", { pos[0], pos[1], pos[2] } } });
+            const size_t ap = accessors.size() - 1;
+            accessors.push_back({ { "bufferView", vn }, { "componentType", 5126 }, { "count", 3 }, { "type", "VEC3" } });
+            accessors.push_back({ { "bufferView", vt }, { "componentType", 5126 }, { "count", 3 }, { "type", "VEC2" } });
+            accessors.push_back({ { "bufferView", vi }, { "componentType", 5125 }, { "count", 3 }, { "type", "SCALAR" } });
+            prims.push_back({ { "attributes", { { "POSITION", ap }, { "NORMAL", ap + 1 }, { "TEXCOORD_0", ap + 2 } } }, { "indices", ap + 3 },
+                              { "material", material(m, pc.key) }, { "mode", 4 } });
+        }
         jmeshes.push_back({ { "name", m.name }, { "primitives", prims } });
     }
+    if (materialIndexOut) *materialIndexOut = materialIndex;
 
     std::vector<GlbNode> nodes = nodesIn;
     if (nodes.empty())
@@ -173,14 +195,61 @@ std::vector<uint8_t> writeGlb(const std::vector<Mesh>& meshes, const std::vector
     return out;
 }
 
+std::vector<uint8_t> writePieces(const std::vector<Mesh>& meshes, const std::map<std::string, int>& materialIndex) {
+    std::vector<uint8_t> out;
+    auto put = [&](const void* p, size_t n) { out.insert(out.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
+    auto u32 = [&](uint32_t v) { for (int k = 0; k < 4; ++k) out.push_back((uint8_t)(v >> (8 * k))); };
+    auto f32 = [&](float v) { uint32_t b; std::memcpy(&b, &v, 4); u32(b); };
+    std::map<std::string, uint32_t> slot;   // key → index in the file's material table
+    std::vector<std::pair<int, float>> table;
+    size_t n = 0;
+    for (const Mesh& m : meshes)
+        for (const MeshPiece& p : m.pieces) {
+            if (p.a.size() < 3 || p.a.size() != p.b.size()) continue;
+            ++n;
+            if (slot.count(p.key)) continue;
+            auto it = materialIndex.find(p.key);
+            auto mt = m.materials.find(p.key);
+            slot[p.key] = (uint32_t)table.size();
+            table.push_back({ it == materialIndex.end() ? -1 : it->second, mt == m.materials.end() ? 1.0f : (float)mt->second.tile });
+        }
+    if (n == 0) return out;
+    put("HKPIECE1", 8);
+    u32((uint32_t)table.size());
+    for (const auto& t : table) { u32((uint32_t)t.first); f32(t.second); }
+    u32((uint32_t)n);
+    for (const Mesh& m : meshes)
+        for (const MeshPiece& p : m.pieces) {
+            if (p.a.size() < 3 || p.a.size() != p.b.size()) continue;
+            u32(slot[p.key]);
+            u32((uint32_t)p.a.size());
+            for (const auto* cap : { &p.a, &p.b })
+                for (const Vec3& v : *cap) { float g[3]; toGltf(v, g); f32(g[0]); f32(g[1]); f32(g[2]); }
+        }
+    return out;
+}
+
 bool writeGlbFile(const std::string& path, const std::vector<Mesh>& meshes, const std::vector<GlbNode>& nodes, std::string* error) {
-    const std::vector<uint8_t> glb = writeGlb(meshes, nodes, error);
+    std::map<std::string, int> matIndex;
+    const std::vector<uint8_t> glb = writeGlb(meshes, nodes, error, &matIndex);
     if (glb.empty()) return false;
     std::error_code ec;
     fs::create_directories(fs::path(path).parent_path(), ec);
-    std::ofstream f(path, std::ios::binary);
-    if (!f) { if (error) *error = "cannot write " + path; return false; }
-    f.write((const char*)glb.data(), (std::streamsize)glb.size());
+    {
+        std::ofstream f(path, std::ios::binary);
+        if (!f) { if (error) *error = "cannot write " + path; return false; }
+        f.write((const char*)glb.data(), (std::streamsize)glb.size());
+        if (!f) { if (error) *error = "cannot write " + path; return false; }
+    }
+    const std::string pp = path + ".pieces";
+    bool any = false;
+    for (const Mesh& m : meshes) any = any || !m.pieces.empty();
+    if (!any) { fs::remove(pp, ec); return true; }
+    if (!nodes.empty()) { if (error) *error = "pieces need each mesh at its origin (no nodes)"; return false; }
+    const std::vector<uint8_t> pc = writePieces(meshes, matIndex);
+    std::ofstream f(pp, std::ios::binary);
+    if (!f) { if (error) *error = "cannot write " + pp; return false; }
+    f.write((const char*)pc.data(), (std::streamsize)pc.size());
     return (bool)f;
 }
 

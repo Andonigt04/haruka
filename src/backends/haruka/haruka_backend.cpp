@@ -16,7 +16,6 @@
 #include <nlohmann/json.hpp>
 #include <SDL3/SDL.h>
 #include <imgui.h>
-#include <dlfcn.h>
 
 #include <algorithm>
 #include <chrono>
@@ -26,6 +25,7 @@
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+#include "Haruka/Core/Platform.h"   // last: <windows.h> on Windows
 
 // ── Entrada del .so (ver backend/engine_backend.h) ─────────────────────────────────────────────
 
@@ -133,7 +133,7 @@ void HarukaBackend::shutdown() {
     if (gameInterface && gameInterface->onShutdown) gameInterface->onShutdown();
     gameInterface = nullptr;
     if (gameLibHandle) {
-        dlclose(gameLibHandle);
+        Haruka::Platform::closeLibrary(gameLibHandle);
         gameLibHandle = nullptr;
     }
     // Liberar recursos GL del motor ANTES de que el núcleo destruya el contexto.
@@ -508,7 +508,7 @@ void HarukaBackend::enterPlay() {
         }
     }
 
-    std::string logicLib = "lib" + currentProject->getConfig().name + ".so";
+    const std::string logicLib = Haruka::Platform::sharedLibraryFileName(currentProject->getConfig().name);   // libX.so | X.dll
     std::filesystem::path pProject(projectPath);
 
     std::vector<std::filesystem::path> candidates;
@@ -550,12 +550,12 @@ void HarukaBackend::enterPlay() {
     }
 
     if (!gameLibHandle) {
-        gameLibHandle = dlopen(libPath.c_str(), RTLD_LAZY);
+        gameLibHandle = Haruka::Platform::openLibrary(libPath, /*lazy=*/true);
     }
     
     if (gameLibHandle) {
         typedef Haruka::Core::GameInterface* (*GetGameInterfaceFunc)();
-        GetGameInterfaceFunc getGameInterface = (GetGameInterfaceFunc)dlsym(gameLibHandle, "getGameInterface");
+        GetGameInterfaceFunc getGameInterface = (GetGameInterfaceFunc)Haruka::Platform::librarySymbol(gameLibHandle, "getGameInterface");
         
         if (getGameInterface) {
             gameInterface = getGameInterface();
@@ -587,7 +587,7 @@ void HarukaBackend::enterPlay() {
             std::cout << "⚠ getGameInterface not found, project may not implement it" << std::endl;
         }
     } else {
-        HARUKA_EDITOR_ERROR(Haruka::Tools::ErrorCode::MOTOR_LIBRARY, "Could not load project library: " + std::string(dlerror()));
+        HARUKA_EDITOR_ERROR(Haruka::Tools::ErrorCode::MOTOR_LIBRARY, "Could not load project library: " + Haruka::Platform::lastLibraryError());
     }
 
     std::cout << "▶ Play Mode started" << std::endl;

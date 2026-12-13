@@ -1,7 +1,7 @@
 #include "menu_bar.h"
 #include "editor_app.h"
 #include <imgui.h>
-#include <nfd.h>
+#include "os/file_dialog.h"
 #include <SDL3/SDL.h>
 #include <iostream>
 #include <cstdio>
@@ -30,12 +30,11 @@ void MenuBar::renderFileMenu() {
     }
 
     if (ImGui::MenuItem("Open Project", "Ctrl+O")) {
-        nfdchar_t* outPath = nullptr;
-        nfdresult_t result = NFD_PickFolder(nullptr, &outPath);
-        if (result == NFD_OKAY) {
+        std::string outPath;
+        const bool picked = editor_os::pickFolderDialog(nullptr, outPath);
+        if (picked) {
             editorApp->openProject(outPath);
-            free(outPath);
-        } else if (result == NFD_CANCEL) {
+        } else if (!picked) {
             std::cout << "User cancelled folder selection" << std::endl;
         }
     }
@@ -60,13 +59,12 @@ void MenuBar::renderFileMenu() {
     ImGui::Separator();
 
     if (ImGui::MenuItem("Open File", "Ctrl+O")) {
-        nfdchar_t* outPath = nullptr;
+        std::string outPath;
         const std::string filter = editorApp->backend ? editorApp->backend->documentFilter() : std::string{};
-        nfdresult_t result = NFD_OpenDialog(filter.empty() ? nullptr : filter.c_str(), nullptr, &outPath);
+        const bool picked = editor_os::openFileDialog(filter.empty() ? nullptr : filter.c_str(), nullptr, outPath);
 
-        if (result == NFD_OKAY) {
+        if (picked) {
             editorApp->openDocument(outPath);
-            free(outPath);
         }
     }
 

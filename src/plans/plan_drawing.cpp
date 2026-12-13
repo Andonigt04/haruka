@@ -1,4 +1,5 @@
 #include "plans/plan_drawing.h"
+#include "plans/plan_roads.h"
 
 #include <algorithm>
 #include <cmath>
@@ -122,6 +123,38 @@ std::vector<Prim> buildDrawing(const Plan& plan, int level, const DrawOptions& o
     for (const Element& e : L.elements) {
         if (e.kind != Kind::Line || (e.pts.size() < 2 && !(isMolding(e) && e.host))) continue;   // a molding on a wall has no points of its own
         const bool closed = e.closed && e.pts.size() >= 3;
+        if (isRoad(e)) {
+            // A ROAD (plan_roads.h): its paving along the turned axis, the field and the edge bands in their materials,
+            // its two sides drawn. Its pieces the panel draws when zoomed in.
+            const RoadLayout r = roadAxis(plan, e);
+            if (r.axis.size() < 2) continue;
+            const double h = 0.5 * r.width;
+            double ew = r.mats.size() > 2 ? roadEdgeWidth(e) : 0.0;
+            if (r.width <= 3.0 * ew) ew = 0.0;
+            auto strip = [&](double o0, double o1) {
+                std::vector<Polygon> out;
+                const size_t m = r.axis.size();
+                for (size_t i = 0; i + 1 < m; i += 24) {
+                    const size_t j = std::min(m - 1, i + 24);
+                    Polygon p;
+                    for (size_t k = i; k <= j; ++k) p.push_back(r.axis[k] + r.normal[k] * o0);
+                    for (size_t k = j + 1; k-- > i;) p.push_back(r.axis[k] + r.normal[k] * o1);
+                    out.push_back(std::move(p));
+                }
+                return out;
+            };
+            fillWith(strip(-h + ew, h - ew), plan.material(e.material.empty() ? std::string("paving") : e.material), e.id, true);
+            if (ew > 0.0) {
+                const Material* em = plan.material(r.mats[2].id);
+                fillWith(strip(-h, -h + ew), em, e.id, true);
+                fillWith(strip(h - ew, h), em, e.id, true);
+            }
+            std::vector<Vec2> left, right;
+            for (size_t k = 0; k < r.axis.size(); ++k) { left.push_back(r.axis[k] + r.normal[k] * h); right.push_back(r.axis[k] - r.normal[k] * h); }
+            stroke(left, kThin, ink, e.id);
+            stroke(right, kThin, ink, e.id);
+            continue;
+        }
         if (e.thickness > 0.0) {
             const auto it = openingsOf.find(e.id);
             const Band band = lineBand(e, it == openingsOf.end() ? std::vector<const Element*>{} : it->second);

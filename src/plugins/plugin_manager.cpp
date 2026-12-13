@@ -1,22 +1,18 @@
 #include "plugins/plugin_manager.h"
 
 #include <imgui.h>
-#include <dlfcn.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include "os/os.h"   // last: <windows.h> on Windows
 
 namespace fs = std::filesystem;
 
 namespace {
 
-std::string exeDir() {
-    std::error_code ec;
-    const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-    return ec ? std::string{} : exe.parent_path().string();
-}
+std::string exeDir() { return editor_os::exeDir().string(); }
 
 std::string stemOf(const std::string& path) {
     return fs::path(path).stem().string();
@@ -51,10 +47,8 @@ std::vector<std::string> PluginManager::defaultSearchDirs(const std::string& eng
     }
     if (const std::string d = exeDir(); !d.empty()) dirs.push_back((fs::path(d) / "plugins").string());
 
-    const char* xdg = std::getenv("XDG_DATA_HOME");
-    const char* home = std::getenv("HOME");
-    if (xdg && *xdg)        dirs.push_back((fs::path(xdg) / "haruka-editor" / "plugins").string());
-    else if (home && *home) dirs.push_back((fs::path(home) / ".local" / "share" / "haruka-editor" / "plugins").string());
+    if (const fs::path data = editor_os::userDataDir(); !data.empty())   // ~/.local/share | %LOCALAPPDATA%
+        dirs.push_back((data / "haruka-editor" / "plugins").string());
 
     if (!enginePluginsDir.empty()) dirs.push_back(enginePluginsDir);
     return dirs;
@@ -75,7 +69,7 @@ int PluginManager::scan(const std::vector<std::string>& dirs) {
         if (!fs::is_directory(dir, ec)) continue;
         std::vector<std::string> here;
         for (const auto& f : fs::directory_iterator(dir, ec))
-            if (f.is_regular_file(ec) && f.path().extension() == ".so") here.push_back(f.path().string());
+            if (f.is_regular_file(ec) && f.path().extension() == editor_os::sharedLibraryExtension()) here.push_back(f.path().string());
         std::sort(here.begin(), here.end());
         files.insert(files.end(), here.begin(), here.end());
     }
@@ -100,16 +94,15 @@ int PluginManager::scan(const std::vector<std::string>& dirs) {
 }
 
 bool PluginManager::load(const std::string& path, Plugin& p) {
-    void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* h = editor_os::openLibrary(path);
     if (!h) {
-        const char* e = dlerror();
-        p.error = e ? e : "dlopen failed";
+        p.error = editor_os::lastLibraryError();
         std::cerr << "[Plugins] " << p.name << ": " << p.error << std::endl;
         return false;
     }
 
-    const auto* api = static_cast<const int*>(dlsym(h, HARUKA_EDITOR_PLUGIN_API_SYMBOL));
-    auto init = reinterpret_cast<HarukaEditorPluginInitFn>(dlsym(h, HARUKA_EDITOR_PLUGIN_INIT_SYMBOL));
+    const auto* api = static_cast<const int*>(editor_os::librarySymbol(h, HARUKA_EDITOR_PLUGIN_API_SYMBOL));
+    auto init = reinterpret_cast<HarukaEditorPluginInitFn>(editor_os::librarySymbol(h, HARUKA_EDITOR_PLUGIN_INIT_SYMBOL));
     if (!api && init) {
         // Tiene init pero no la versión: casi siempre un `const int` sin enlace externo.
         p.error = "missing " HARUKA_EDITOR_PLUGIN_API_SYMBOL " (usa HARUKA_EDITOR_PLUGIN_DECLARE_API())";
@@ -122,7 +115,7 @@ bool PluginManager::load(const std::string& path, Plugin& p) {
     }
     if (!p.error.empty()) {
         std::cerr << "[Plugins] " << p.name << ": " << p.error << std::endl;
-        dlclose(h);
+        editor_os::closeLibrary(h);
         return false;
     }
 
@@ -151,7 +144,7 @@ bool PluginManager::load(const std::string& path, Plugin& p) {
         registry.removeOwner(p.name);
         p.panels = 0;
         p.handle = nullptr;
-        dlclose(h);
+        editor_os::closeLibrary(h);
         return false;
     }
     std::cout << "[Plugins] loaded " << p.name << " (" << p.panels << " panel"
@@ -217,10 +210,10 @@ bool PluginManager::unload(const std::string& name) {
     if (it == list.end()) return false;
     if (it->loaded()) {
         registry.removeOwner(it->name);   // primero: sus std::function apuntan a su código
-        if (auto sd = reinterpret_cast<HarukaEditorPluginShutdownFn>(dlsym(it->handle, HARUKA_EDITOR_PLUGIN_SHUTDOWN_SYMBOL))) {
+        if (auto sd = reinterpret_cast<HarukaEditorPluginShutdownFn>(editor_os::librarySymbol(it->handle, HARUKA_EDITOR_PLUGIN_SHUTDOWN_SYMBOL))) {
             try { sd(); } catch (...) { std::cerr << "[Plugins] " << name << ": shutdown threw" << std::endl; }
         }
-        dlclose(it->handle);
+        editor_os::closeLibrary(it->handle);
         std::cout << "[Plugins] unloaded " << name << std::endl;
     }
     list.erase(it);

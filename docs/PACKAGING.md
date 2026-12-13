@@ -1,23 +1,34 @@
-# Empaquetado e instalación
+# Empaquetado e instalación (Linux y Windows)
 
-## Construir el .rpm
+## Construir los paquetes
+
+Los mismos comandos en Linux y en Windows. En Windows se lanzan desde el "x64 Native Tools Command
+Prompt for VS 2022", con NSIS 3 instalado; las librerías las descarga y compila el CMake del motor (ver
+[Requirements](https://github.com/Andonigt04/haruka-cpp#requirements) del motor):
 
 ```bash
-./build.sh rpm
-sudo dnf install packages/haruka-editor-*.rpm
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DRELEASE=ON
+cmake --build build --config Release --parallel
+cpack --config build/CPackConfig.cmake -C Release             # -G <generador> para uno solo
 ```
 
-`rpm` implica `release`. El paquete sale en `packages/` (y `dist/` sigue siendo el layout
-portable, sin mezclar). Para desinstalar: `sudo dnf remove haruka-editor`.
+| | Linux | Windows |
+|---|---|---|
+| Sale | `.zip` + `.deb` (`.rpm` con `./build.sh rpm`) | `haruka-editor-<ver>-AMD64.exe` (NSIS) + `.zip` |
+| Instalar | `sudo dnf install packages/haruka-editor-*.rpm` | ejecutar el `.exe`: accesos en Inicio y escritorio, desinstalador en "Aplicaciones" |
+| Desinstalar | `sudo dnf remove haruka-editor` | desde "Aplicaciones" |
+| Dependencias | rpm las deduce del ELF | `SDL3.dll`, `OpenAL32.dll` y el runtime de MSVC van dentro (`InstallRequiredSystemLibraries`) |
 
-Requisitos de la máquina que EMPAQUETA: `rpm-build`. Las dependencias de ejecución (SDL3,
-assimp, OpenAL, GTK3…) no se declaran a mano: rpm las deduce del ELF, así que se mantienen
-solas cuando cambian las del motor.
+El `.rpm` sale con `./build.sh rpm`, que implica `release`. El paquete queda en `packages/` y el layout
+portable en `dist/`, sin mezclarse. La máquina que empaqueta necesita `rpm-build`. Las dependencias de
+ejecución no se declaran a mano: rpm las deduce del ELF. SDL3 y OpenAL las compila el motor y van dentro del
+paquete, en `lib/` junto a `libHarukaEngine.so`; el resto de librerías van estáticas dentro del motor.
 
-`cpack -G RPM` empaqueta el árbol **ya compilado**; no compila desde fuente dentro de
-`mock`. Es deliberado: el motor se trae con `FetchContent`, que necesita red, y mock/COPR
-construyen sin ella. Para publicar en COPR haría falta un `.spec` con el motor vendorizado
-en el tarball — otro trabajo, no este.
+`cpack -G RPM` empaqueta el árbol **ya compilado**; no compila desde fuente dentro de `mock`. Es
+deliberado: el motor se trae con `FetchContent`, que necesita red, y mock/COPR construyen sin ella. Para
+publicar en COPR haría falta un `.spec` con el motor vendorizado en el tarball, y eso es otro trabajo.
+
+⚠️ Aún no se ha compilado nunca con MSVC: es lo primero que hay que probar en Windows.
 
 ## Dónde queda instalado
 
@@ -41,6 +52,19 @@ con la misma forma relativa (`exe` · `lib/` · `assets/`), que es lo que resuel
 `libHarukaEngine.so` es una librería **privada**: el `.spec` filtra sus `Provides`/`Requires`
 para no anunciarla al resto del sistema ni exigirse un soname que ningún repo sirve.
 
+En **Windows** (`C:\Program Files\Haruka Editor`) es el mismo conjunto con la misma forma relativa,
+todo junto al exe porque Windows busca las DLL en la carpeta del ejecutable (no tiene RPATH):
+
+| Ruta | Qué |
+|---|---|
+| `HarukaEditor.exe` | el editor |
+| `HarukaEngine.dll`, `SDL3.dll`, `OpenAL32.dll` | motor con el que se compiló el editor y sus librerías compartidas |
+| `vcruntime140.dll` y compañía | el runtime de MSVC: no hace falta el redistribuible |
+| `backends\haruka_backend.dll`, `plugins\` | el backend del motor y los plugins |
+| `assets\shaders\` | shaders SPIR-V |
+| `engine\` | las fuentes del motor (`HARUKA_EDITOR_BUNDLE_ENGINE`, ON por defecto): ver abajo |
+| `%APPDATA%\haruka-editor\` | `imgui.ini` y `engine.json`, por usuario |
+
 ## El motor, y por qué el paquete no lo lleva
 
 Aquí van dos motores distintos y conviene no mezclarlos:
@@ -60,9 +84,9 @@ Ahora lo resuelve `EngineSdk` ([src/engine_sdk.h](../src/engine_sdk.h)) al arran
 orden — el primero que exista gana:
 
 1. `$HARUKA_ENGINE_ROOT` — override por lanzamiento
-2. `~/.config/haruka-editor/engine.json`, campo `"root"` — elección del usuario
+2. `~/.config/haruka-editor/engine.json` (Windows: `%APPDATA%\haruka-editor\engine.json`), campo `"root"` — elección del usuario
 3. `/usr/share/haruka-editor/engine` — SDK instalado por un paquete
-4. `<dir del ejecutable>/engine`, `../engine` — layout portable (zip)
+4. `<dir del ejecutable>/engine`, `../engine` — layout portable (zip) y el instalador de Windows, que trae ahí las fuentes
 5. la ruta de compilación — solo en builds de desarrollo (`../haruka-cpp`)
 
 Para apuntar a un motor cualquiera:
@@ -78,6 +102,11 @@ echo '{"root": "/ruta/al/motor"}' > ~/.config/haruka-editor/engine.json
 # o para todos los usuarios de la máquina
 sudo ln -s /ruta/al/motor /usr/share/haruka-editor/engine
 ```
+
+En Windows el editor instalado crea y compila proyectos con las fuentes de `engine\`, pero la máquina
+necesita MSVC: *Compilar* lanza las mismas líneas de cmake, y el CMake del motor descarga y compila las
+librerías la primera vez. Con `-DHARUKA_EDITOR_BUNDLE_ENGINE=OFF` el motor no va en el
+instalador y hay que apuntarlo a mano.
 
 Si no encuentra ninguno, el editor arranca igual (escenas, viewport, paneles) y avisa por
 consola con la lista de rutas miradas; lo que no funciona es crear ni compilar proyectos.
@@ -122,3 +151,46 @@ de proyecto — crear, compilar, exportar —, no el runtime del propio editor.
 `./build.sh release` sigue dejando en `dist/` el layout de siempre, todo junto bajo el
 prefijo. El layout lo decide `-DHARUKA_INSTALL_LAYOUT=portable|system`; `build.sh` reconfigura
 limpio si cambia, porque las rutas de instalación se compilan dentro del binario.
+
+## Exportar un juego (Windows y Linux)
+
+Un juego es su propio ejecutable más su DLL, el motor y sus datos. Sus reglas de instalación están en el
+`CMakeLists.txt` del proyecto, y `cmake/HarukaGame.cmake` del motor pone el resto (ver
+[Packaging](https://github.com/Andonigt04/haruka-cpp#packaging)).
+
+**Desde el editor:** panel *Game Export*, en
+[src/backends/haruka/panels/export_panel.cpp](../src/backends/haruka/panels/export_panel.cpp).
+- Elige la carpeta y el tipo (Release o RelWithDebInfo); si quieres instalador, marca la casilla.
+- Los pasos corren en un hilo, con barra de progreso, y la salida queda en `<carpeta>/export.log`.
+- Cancelar salta los pasos que faltan. El comando que ya está corriendo termina en segundo plano.
+
+**Sin el editor:** `export.bat` (Windows) y `export.sh` (Linux) en la raíz del proyecto. Vienen en la
+plantilla y Survival también tiene `export.bat`. Panel y scripts hacen los mismos pasos:
+
+```bat
+cmake -S . -B build-export -DRELEASE=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-export --config Release --parallel
+cmake --install build-export --config Release --prefix <carpeta>
+cpack --config build-export\CPackConfig.cmake -C Release -B <carpeta>-installer   rem opcional
+```
+
+- El árbol `build-export` va aparte del de desarrollo (`build`): exportar no cambia el build con el que
+  se juega en el editor. La primera vez compila también el motor.
+- `RELEASE=ON` enciende las reglas de instalación de los juegos que las condicionan, como Survival. La
+  plantilla instala siempre y no lo necesita.
+- El panel pasa además `-DPROJECT_NAME` y la ruta del motor activo, igual que *Compilar*. En los scripts
+  ya vienen escritos en el `CMakeLists.txt` del proyecto.
+
+La carpeta queda lista para ejecutar o comprimir:
+
+- el `.exe` del juego y `<Juego>.dll`;
+- `HarukaEngine.dll`, `SDL3.dll` y `OpenAL32.dll`;
+- el runtime de MSVC;
+- `assets\` con los shaders, y `scenes\`;
+- en Survival, además, los mapas `.hmap`.
+
+El instalador (`<Juego>-<ver>-setup.exe`, con NSIS) añade accesos y desinstalador. En Linux, el
+paquete es un `.tar.gz`.
+
+En desarrollo, `bin\assets\<dir>` y `bin\scenes` son *junctions* (`mklink /J`) a las fuentes: no
+necesitan permisos de administrador y un cambio en un asset se ve sin recompilar.

@@ -17,8 +17,8 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
-#include <unistd.h>
 #include <vector>
+#include "os/os.h"   // last: <windows.h> on Windows
 
 namespace {
 // The plans panel tiles textures with this sampler (ImGui's own clamps). Made on first use, with the context current;
@@ -41,16 +41,8 @@ void planRepeatSamplerOn(const ImDrawList*, const ImDrawCmd*) {
 // vez y el build tira de swap. Se calcula desde MemAvailable (lo que el kernel puede reclamar
 // de verdad), dejando 1.5 GB al sistema. Override con el mismo criterio en build.sh: JOBS=N.
 static int ramBoundedJobs() {
-    long availMb = 0;
-    if (FILE* f = std::fopen("/proc/meminfo", "r")) {
-        char line[256];
-        while (std::fgets(line, (int)sizeof line, f)) {
-            long v = 0;
-            if (std::sscanf(line, "MemAvailable: %ld kB", &v) == 1) { availMb = v / 1024; break; }
-        }
-        std::fclose(f);
-    }
-    const long cores = std::max<long>(::sysconf(_SC_NPROCESSORS_ONLN), 1);
+    const long availMb = editor_os::availableMemoryMb();   // MemAvailable | GlobalMemoryStatusEx
+    const long cores = editor_os::cpuCount();
     if (availMb <= 0) return (int)cores;
     long usable = availMb - 1536;               // reserva para el sistema
     if (usable < 600) usable = 600;
@@ -108,11 +100,8 @@ void EditorApplication::init() {
     // ImGui guarda el puntero, no copia.
     static std::string iniPath;
     {
-        const char* xdg = std::getenv("XDG_CONFIG_HOME");
-        const char* home = std::getenv("HOME");
-        std::filesystem::path dir;
-        if (xdg && *xdg)        dir = std::filesystem::path(xdg) / "haruka-editor";
-        else if (home && *home) dir = std::filesystem::path(home) / ".config" / "haruka-editor";
+        std::filesystem::path dir = editor_os::userConfigDir();   // ~/.config | %APPDATA%
+        if (!dir.empty()) dir /= "haruka-editor";
         if (!dir.empty()) {
             std::error_code ec;
             std::filesystem::create_directories(dir, ec);
@@ -225,6 +214,7 @@ void EditorApplication::registerCorePanelsBefore() {
         // Textures of plan materials: tiled with a REPEAT sampler (the panel has no GL), and baked by the engine
         // when they are not PNGs (a .graph). `backend` is read when called: it is loaded after this.
         planPanel.setRepeatSampler(&planRepeatSamplerOn, nullptr);
+        planPanel.setView3DHost(&planView3D);
         planPanel.setTextureBaker(
             [this](const std::string& src) { return backend && backend->canBakeTexture(src); },
             [this](const std::string& src, const std::string& png, std::string* err) {
@@ -300,6 +290,7 @@ void EditorApplication::shutdown() {
     if (backend) backend->shutdown();
 
     if (planRepeatSampler) { glDeleteSamplers(1, &planRepeatSampler); planRepeatSampler = 0; }
+    planView3D.shutdown();   // its GL objects, while the context is alive
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext();
@@ -611,6 +602,13 @@ void EditorApplication::compileProject() {
     }
 
     std::string compileCmd;
+#if defined(_WIN32)
+    // Windows: no bash (build.sh) and no make. CMake drives the generator it finds (Visual Studio /
+    // Ninja); a multi-config generator needs --config. The RAM-bounded parallelism is the same.
+    // The game's packages (SDL3, assimp...) are downloaded and built by the engine's CMake, as on Linux.
+    compileCmd = "cd /d \"" + projectPath + "\" && cmake -S . -B build" + cmakeArgs +
+                 " && cmake --build build --config Release --parallel " + std::to_string(ramBoundedJobs());
+#else
     if (std::filesystem::exists(std::filesystem::path(projectPath) / engine.buildScript)) {
         // Template moderno: el script de build del motor configura y compila el layout del juego.
         compileCmd = "cd \"" + projectPath + "\" && ./" + engine.buildScript + cmakeArgs;
@@ -620,6 +618,7 @@ void EditorApplication::compileProject() {
         compileCmd = "cd \"" + projectPath + "\" && mkdir -p build && cd build && cmake .." +
                      cmakeArgs + " && make -j" + std::to_string(ramBoundedJobs());
     }
+#endif
     const int result = system(compileCmd.c_str());
 
     if (result == 0) std::cout << "✓ Project compiled successfully" << std::endl;

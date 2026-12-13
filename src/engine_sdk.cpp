@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iostream>
 #include <vector>
+#include "os/os.h"   // last: <windows.h> on Windows
 
 namespace fs = std::filesystem;
 
@@ -14,12 +15,7 @@ namespace {
 
 /// @brief Directorio del EJECUTABLE (no el cwd: el editor se lanza desde el menú, un
 ///        script o una terminal cualquiera, y el cwd cambia con quien lo arranque).
-std::string exeDir() {
-    std::error_code ec;
-    const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-    if (ec) return {};
-    return exe.parent_path().string();
-}
+std::string exeDir() { return editor_os::exeDir().string(); }
 
 /// @brief Rutas candidatas a raíz del SDK, en orden de prioridad. Ver la cabecera.
 std::vector<std::string> candidateRoots() {
@@ -31,11 +27,8 @@ std::vector<std::string> candidateRoots() {
 
     // Elección persistida del usuario. Se lee con tolerancia: un config a medio escribir
     // no debe impedir arrancar el editor, solo pasa al siguiente candidato.
-    const char* xdg = std::getenv("XDG_CONFIG_HOME");
-    const char* home = std::getenv("HOME");
-    fs::path cfg;
-    if (xdg && *xdg)        cfg = fs::path(xdg) / "haruka-editor" / "engine.json";
-    else if (home && *home) cfg = fs::path(home) / ".config" / "haruka-editor" / "engine.json";
+    fs::path cfg;   // ~/.config | %APPDATA%
+    if (const fs::path dir = editor_os::userConfigDir(); !dir.empty()) cfg = dir / "haruka-editor" / "engine.json";
     if (!cfg.empty()) {
         std::ifstream in(cfg);
         if (in) {

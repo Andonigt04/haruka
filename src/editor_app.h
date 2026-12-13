@@ -11,6 +11,7 @@
 #include "panels/ui_builder.h"
 #include "panels/generic_scene_panels.h"
 #include "plans/plan_panel.h"
+#include "plan_view3d_gl.h"
 #include "plugins/plugin_manager.h"
 #include "menu_bar.h"
 
@@ -98,6 +99,7 @@ private:
     GenericInspectorPanel genericInspector;
     // Planos 2D (`.plano`): del núcleo, con su propio documento; funciona sin motor.
     PlanPanel planPanel;
+    PlanView3DGL planView3D;   ///< draws the plans panel's 3D view (the panel has no GL)
     std::unique_ptr<StreamCapture> coutCapture;
     std::unique_ptr<StreamCapture> cerrCapture;
 

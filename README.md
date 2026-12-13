@@ -61,26 +61,62 @@ memory. See `third_party/VENDORED.md`.
 
 ## Building
 
-You need the engine's toolchain if you build the Haruka backend; see
-[Building](https://github.com/Andonigt04/haruka-cpp#building) (GCC 16+, CMake 3.25+, SDL3). The
-core alone compiles as C++17.
+The same on Linux and Windows. The toolchain and libraries are the engine's; see
+[Requirements](https://github.com/Andonigt04/haruka-cpp#requirements) (Linux: GCC 16+ and the window/audio system headers; Windows: Visual Studio 2022, run from the "x64 Native
+Tools Command Prompt for VS 2022"; the libraries themselves are downloaded and built by the engine's CMake). Without the Haruka backend, the core alone compiles as C++17. ⚠️ The Windows build has
+not been run yet.
+
+### Build and run
 
 ```bash
-./build.sh                  # development build; uses ../haruka-cpp if present, otherwise GitHub
-./build.sh MODULES=...      # engine module mask
-./build.sh release          # portable layout in dist/
-./build.sh rpm              # installable package in packages/ (see docs/PACKAGING.md)
-./build.sh remote           # force the engine from GitHub
-./build.sh ENGINE=/path     # use a specific local engine
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build --config RelWithDebInfo --parallel
+build/bin/HarukaEditor                                    # Windows: build\bin\HarukaEditor.exe
 ```
+
+The engine comes from `../haruka-cpp` if it exists, otherwise from GitHub.
+
+`build/bin` holds:
+
+- the editor;
+- the engine: `libHarukaEngine.so` (Linux), or `HarukaEngine.dll`, `SDL3.dll` and `OpenAL32.dll` next to the exe (Windows);
+- `backends/` and `plugins/`.
+
+The remote backend and the mock engine use Unix sockets, so they are OFF on Windows.
+
+On Linux, `./build.sh` does the same with presets: `MODULES=...`, `remote`, `ENGINE=/path`.
+
+### Package
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DRELEASE=ON
+cmake --build build --config Release --parallel
+cpack --config build/CPackConfig.cmake -C Release
+```
+
+| Linux | Windows |
+|---|---|
+| `.zip` + `.deb`; `.rpm` via `./build.sh rpm` | `haruka-editor-<ver>-AMD64.exe` (NSIS) + `.zip`, with the engine sources in `engine\` so the installed editor can build games |
+
+What each installer puts where, and how the editor finds the engine SDK, is in
+[docs/PACKAGING.md](docs/PACKAGING.md). Games are exported from the *Game Export* panel or with their
+`export.sh` / `export.bat` (same doc).
+
+### Windows notes
+
+- Plugins carry their own ImGui and bind to the editor's context (`harukaPluginBindImGui`).
+- The backend compiles in its own copies of the few core functions it calls (`PanelRegistry`,
+  `CommandHistory`, `EngineSdk`), because a Windows DLL cannot resolve them against the exe.
 
 CMake options:
 
 | Option | Default | Effect |
 |---|---|---|
 | `HARUKA_EDITOR_BACKEND_HARUKA` | `ON` | Build the Haruka backend (brings in the engine). `OFF` builds the editor without any engine |
-| `HARUKA_EDITOR_BACKEND_REMOTE` | `ON` | Build the remote backend and the mock engine |
+| `HARUKA_EDITOR_BACKEND_REMOTE` | `ON` (`OFF` on Windows) | Build the remote backend and the mock engine |
 | `HARUKA_EDITOR_EXAMPLE_PLUGIN` | `ON` | Build `plugins/example_panel` |
+| `RELEASE` | `OFF` | Install rules for the distributable layout (`cpack` packages it) |
+| `HARUKA_EDITOR_BUNDLE_ENGINE` | `ON` | Windows: ship the engine sources in `engine\` inside the installer |
 
 ### Runtime switches
 

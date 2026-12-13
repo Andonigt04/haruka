@@ -1,6 +1,7 @@
 // Tests de los PLANOS (sin ventana): el modelo y su fichero, la geometría (bandas, huecos, rayado, cotas, selección,
 // ajustes) y el PDF (estructura válida, a escala, una hoja por nivel). `haruka_plan_tests [carpeta]`: con una carpeta
 // deja allí el plano y el PDF de ejemplo para mirarlos.
+#include "plans/plan_roads.h"
 #include "plans/plan_drawing.h"
 #include "plans/plan_elevation.h"
 #include "plans/plan_geometry.h"
@@ -8,6 +9,7 @@
 #include "plans/plan_gltf.h"
 #include "plans/plan_game.h"
 #include "plans/plan_mesh.h"
+#include "plans/plan_view3d.h"
 
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -15,12 +17,21 @@
 #include "plans/plan_pdf.h"
 #include "plans/plan_raster.h"
 
+#include <algorithm>
+#include <memory>
+#include <map>
+#include <array>
+#include <set>
+#include <tuple>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <iterator>
 #include <string>
 
 using namespace plans;
@@ -32,6 +43,12 @@ static int g_fail = 0, g_ok = 0;
         else { ++g_fail; std::printf("  FAIL %s:%d  %s\n", __FILE__, __LINE__, what); }          \
     } while (0)
 static bool near(double a, double b, double eps = 1e-6) { return std::abs(a - b) <= eps; }
+// The default palette with nothing laid in pieces: walls as one block (what the solid-wall tests measure).
+static plans::Plan solidPlan() {
+    plans::Plan p = plans::defaultPlan();
+    for (plans::Material& m : p.materials) m.unit = {};
+    return p;
+}
 
 // Una casita: 4 muros de ladrillo de 0,3 m como una línea cerrada de 8 × 6 m, una puerta, una ventana, una habitación,
 // un tabique, una cota, un texto, un punto; y una planta alta.
@@ -639,7 +656,7 @@ static void testMesh3D(const char* outDir) {
     MeshOptions mo;
     mo.planKey = "p";
     {   // Un muro recto de 4 m, 0,2 de grosor, 3 de alto.
-        Plan p = defaultPlan();
+        Plan p = solidPlan();
         p.levels[0].height = 3.0;
         Element w; w.id = p.newId(); w.kind = Kind::Line; w.thickness = 0.2; w.material = "brick"; w.material2 = "plaster";
         w.pts = { { 0, 0 }, { 4, 0 } };
@@ -670,7 +687,7 @@ static void testMesh3D(const char* outDir) {
         CHECK(near(lo.z, 6.5) && near(hi.z, 7.5) && near(m.volume(), 0.8, 1e-9), "base, own height, level elevation");
     }
     {   // Recinto cerrado 8 × 6 (eje), 0,3 de grosor, 3 m: volumen = (8,3·6,3 − 7,7·5,7)·3.
-        Plan p = defaultPlan();
+        Plan p = solidPlan();
         Element w; w.id = p.newId(); w.kind = Kind::Line; w.closed = true; w.thickness = 0.3; w.material = "brick";
         w.pts = { { 0, 0 }, { 8, 0 }, { 8, 6 }, { 0, 6 } };
         p.levels[0].elements.push_back(w);
@@ -682,14 +699,14 @@ static void testMesh3D(const char* outDir) {
         CHECK(near(elementMesh(p, 0, r, mo).volume(), m.volume(), 1e-9), "orientation does not matter");
     }
     {   // Contornos: una L cóncava con altura (prisma) y un suelo sin altura.
-        Plan p = defaultPlan();
+        Plan p = solidPlan();
         Element o; o.id = p.newId(); o.kind = Kind::Outline; o.material = "stone"; o.height = 2.0; o.base = 0.5;
         o.pts = { { 0, 0 }, { 4, 0 }, { 4, 1 }, { 1, 1 }, { 1, 3 }, { 0, 3 } };   // área 4 + 2 = 6
         const Mesh m = elementMesh(p, 0, o, mo);
         CHECK(near(m.volume(), 12.0, 1e-9) && facesOutward(m), "concave prism");
         Element f = o; f.height = 0.0; std::reverse(f.pts.begin(), f.pts.end());
         const Mesh fl = elementMesh(p, 0, f, mo);
-        CHECK(near(fl.area(), 6.0, 1e-9) && facesOutward(fl), "floor face, up");
+        CHECK(near(fl.area(), 6.0 + 14.0 * 0.3, 1e-9) && facesOutward(fl), "floor face, up, and its slab's edges (perimeter 14 × 30 cm)");
         CHECK(fl.parts.size() == 1 && fl.parts[0].nrm[0].z == 1.0, "floor looks up");
         Element c; c.id = p.newId(); c.kind = Kind::Outline; c.height = 3.0;
         for (int i = 0; i < 32; ++i) c.pts.push_back({ 0.2 * std::cos(i * 2 * M_PI / 32), 0.2 * std::sin(i * 2 * M_PI / 32) });
@@ -808,6 +825,7 @@ static void testMesh3D(const char* outDir) {
         Element o; o.id = p.newId(); o.kind = Kind::Outline; o.material = p.materials[0].id; o.pts = { { 0, 0 }, { 1, 0 }, { 1, 1 } };
         p.levels[0].elements.push_back(o);
         MeshOptions to; to.baseDir = root.string(); to.planKey = "t";
+        to.laid = false;   // one face (a brick floor is otherwise laid in its bricks, see testFloors)
         const Mesh m = elementMesh(p, 0, o, to);
         CHECK(!m.materials.begin()->second.texture.empty(), "texture found");
         CHECK(near(m.parts[0].uv[1].x, 2.0), "uv in tiles");
@@ -940,7 +958,7 @@ static void testViews() {
 static void testOpeningHeads() {
     std::printf("opening heads\n");
     auto wallWith = [](const std::string& head, double height, double sill) {
-        Plan p = defaultPlan();
+        Plan p = solidPlan();
         p.levels[0].height = 4.0;
         Element w; w.id = p.newId(); w.kind = Kind::Line; w.thickness = 0.4; w.material = "stone"; w.material2 = "plaster"; w.pts = { { 0, 0 }, { 10, 0 } };
         p.levels[0].elements.push_back(w);
@@ -1403,11 +1421,23 @@ static void testRoofs() {
 
     // The void: nothing at 4 m over the courtyard. The upper room: a slab (its underside the wing's ceiling).
     CHECK(elementMesh(p, 1, p.levels[1].elements[1], mo).empty(), "a void on an upper floor: no floor there");
-    const Mesh slab = elementMesh(p, 1, p.levels[1].elements[0], mo);
+    MeshOptions solid = mo;
+    solid.laid = false;   // the wood is otherwise laid in its boards (see testFloors)
+    const Mesh slab = elementMesh(p, 1, p.levels[1].elements[0], solid);
     Vec3 lo, hi; slab.bounds(lo, hi);
     CHECK(near(slab.volume(), 40.0 * 0.2, 1e-9) && near(hi.z, 4.0) && near(lo.z, 3.8) && facesOutward(slab), "an upper floor is a 20 cm slab under its level");
-    CHECK(elementMesh(p, 0, p.levels[0].elements[0], mo).parts[0].nrm[0].z == 1.0 && elementMesh(p, 0, p.levels[0].elements[0], mo).volume() == 0.0,
-          "the ground floor stays a face (on the ground)");
+    {   // the ground floor: the slab's top at the floor and its edges 30 cm down, no underside (it sits in the ground)
+        const Mesh g = elementMesh(p, 0, p.levels[0].elements[0], solid);
+        Vec3 glo, ghi; g.bounds(glo, ghi);
+        int up = 0, down = 0, side = 0;
+        for (const MeshPart& part : g.parts)
+            for (size_t t = 0; t + 2 < part.idx.size(); t += 3) {
+                const double nz = part.nrm[part.idx[t]].z;
+                (nz > 0.5 ? up : nz < -0.5 ? down : side)++;
+            }
+        CHECK(up == 2 && down == 0 && side == 8 && near(ghi.z, 0.0) && near(glo.z, -0.3),
+              "the ground floor: a slab's top and edges (30 cm down), no underside");
+    }
 
     // Flat: only the rooms nothing covers, at the top of the smallest closed wall around them.
     const Mesh none = planMesh(p, mo);
@@ -1430,6 +1460,28 @@ static void testRoofs() {
     }
     CHECK(hallAt9 && roomsAt7, "each roof at the top of the wall around it (hall 9 m, upper rooms 4 + 3 m)");
     CHECK(!overCourt, "the courtyard stays open to the sky");
+    {   // A void marked CLOSED is a double-height interior: the courtyard roofed over the void, at the upper level's top.
+        Plan pc = p;
+        for (Element& e : pc.levels[1].elements) if (e.name == "Courtyard void") e.data["roof"] = "closed";
+        const Mesh fc = planMesh(pc, mo);
+        bool courtAt7 = false;
+        for (const MeshPart& part : fc.parts)
+            if (part.key.rfind("concrete", 0) == 0)
+                for (const Vec3& q : part.pos) if (q.y > 4.0 + 1e-9 && q.x < 10.0 - 1e-9 && near(q.z, 7.0)) courtAt7 = true;
+        CHECK(courtAt7 && near(fc.volume() - none.volume(), (40.0 + 64.0 + 60.0) * 0.25, 1e-6),
+              "a void marked closed (double-height interior): the room under it is roofed at the upper level's top (4 + 3 m)");
+    }
+    {   // A pavilion inside an open yard: roofed itself (the yard does not cover it, it is open).
+        Plan pv = p; pv.roof = "flat"; pv.roofMaterial = "concrete";
+        const Mesh before = planMesh(pv, mo);
+        room(pv, 0, "Pavilion", "wood", rect(23, 1, 25, 3));
+        const Mesh after = planMesh(pv, mo);
+        bool pavRoof = false;
+        for (const MeshPart& part : after.parts)
+            if (part.key.rfind("concrete", 0) == 0)
+                for (const Vec3& q : part.pos) if (q.x > 23.0 - 1e-9 && q.x < 25.0 + 1e-9 && q.z > 0.5) pavRoof = true;
+        CHECK(pavRoof && after.volume() - before.volume() > 4.0 * 0.25 - 1e-6, "a pavilion inside an open yard gets its own roof");
+    }
 
     // Gable: the ridge along the long side, at half the width × tan(pitch); the ends are triangles of the wall.
     p.roof = "gable"; p.roofPitch = 30.0; p.roofMaterial = "";
@@ -1455,6 +1507,206 @@ static void testRoofs() {
     Plan back;
     CHECK(fromJson(toJson(p), back) && back.roof == "gable" && near(back.roofPitch, 30.0) && back.levels[0].elements[4].data.at("roof") == "open",
           "the roof and an open room survive the file");
+}
+
+// Triangle area of a mesh by facing: up (nz > 0.5), down, side — optionally only the up faces at height z.
+struct FaceAreas { double up = 0, down = 0, side = 0; };
+static FaceAreas faceAreas(const Mesh& m, const std::string& onlyKey = "") {
+    FaceAreas f;
+    for (const MeshPart& p : m.parts) {
+        if (!onlyKey.empty() && p.key.rfind(onlyKey, 0) != 0) continue;
+        for (size_t i = 0; i + 2 < p.idx.size(); i += 3) {
+            const Vec3 &a = p.pos[p.idx[i]], &b = p.pos[p.idx[i + 1]], &c = p.pos[p.idx[i + 2]];
+            const Vec3 u{ b.x - a.x, b.y - a.y, b.z - a.z }, v{ c.x - a.x, c.y - a.y, c.z - a.z };
+            const Vec3 n{ u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x };
+            const double A = 0.5 * std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+            const double nz = p.nrm[p.idx[i]].z;
+            (nz > 0.5 ? f.up : nz < -0.5 ? f.down : f.side) += A;
+        }
+    }
+    return f;
+}
+static double capArea(const std::vector<Vec3>& cap) {
+    double a = 0;
+    for (size_t i = 0; i < cap.size(); ++i) { const Vec3 &p = cap[i], &q = cap[(i + 1) % cap.size()]; a += p.x * q.y - q.x * p.y; }
+    return 0.5 * std::abs(a);
+}
+
+// FLOORS: outlines of a level that overlap lay ONE floor (the later wins, as the 2D draws it on top), voids are holes with
+// a rim, and a floor of a laid material is laid in its pieces on a mortar bed (12-12: "las tablas y suelo se sobreponen
+// y son un solo bloque").
+static void testFloors() {
+    std::printf("floors: overlaps and laid pieces\n");
+    auto rect = [](double x0, double y0, double x1, double y1) { return std::vector<Vec2>{ { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } }; };
+    auto room = [](Plan& p, int l, const char* mat, std::vector<Vec2> pts) {
+        Element e; e.id = p.newId(); e.kind = Kind::Outline; e.material = mat; e.pts = std::move(pts);
+        p.levels[(size_t)l].elements.push_back(e);
+    };
+    MeshOptions solid; solid.laid = false;
+    {   // a pool drawn over a hall: the hall is cut around it, nothing lies twice
+        Plan p = defaultPlan();
+        room(p, 0, "stone", rect(0, 0, 8, 8));
+        room(p, 0, "water", rect(2, 2, 6, 6));
+        const Mesh hall = elementMesh(p, 0, p.levels[0].elements[0], solid), pool = elementMesh(p, 0, p.levels[0].elements[1], solid);
+        const FaceAreas h = faceAreas(hall), w = faceAreas(pool);
+        CHECK(near(h.up, 48.0, 1e-9) && near(w.up, 16.0, 1e-9) && near(h.down, 0.0), "a floor drawn over another: the earlier is cut around it");
+        CHECK(near(h.side, 32.0 * 0.3, 1e-9) && facesOutward(hall), "the cut floor's edges: only its own (the pool's floor fills the hole)");
+        bool inPool = false;
+        for (const MeshPart& part : hall.parts)
+            for (size_t t = 0; t + 2 < part.idx.size(); t += 3) {
+                const Vec3 &a = part.pos[part.idx[t]], &b = part.pos[part.idx[t + 1]], &c = part.pos[part.idx[t + 2]];
+                const double cx = (a.x + b.x + c.x) / 3, cy = (a.y + b.y + c.y) / 3;
+                if (cx > 2 + 1e-9 && cx < 6 - 1e-9 && cy > 2 + 1e-9 && cy < 6 - 1e-9) inPool = true;
+            }
+        CHECK(!inPool, "no face of the hall under the pool");
+        // The other way round (the hall drawn last) the hall covers the pool.
+        std::swap(p.levels[0].elements[0], p.levels[0].elements[1]);
+        CHECK(near(faceAreas(elementMesh(p, 0, p.levels[0].elements[1], solid)).up, 64.0, 1e-9) &&
+              near(faceAreas(elementMesh(p, 0, p.levels[0].elements[0], solid)).up, 0.0), "the later floor wins");
+    }
+    {   // an upper floor with a light well (a VOID drawn over it): a hole with its rim, the slab closed
+        Plan p = defaultPlan();
+        Level up; up.name = "Upper"; up.elevation = 4.0; up.height = 3.0; p.levels.push_back(up);
+        room(p, 1, "concrete", rect(0, 0, 8, 8));
+        { Element v; v.id = p.newId(); v.kind = Kind::Outline; v.pts = rect(2, 2, 6, 6); p.levels[1].elements.push_back(v); }
+        const Mesh f = elementMesh(p, 1, p.levels[1].elements[0], solid);
+        const FaceAreas a = faceAreas(f);
+        CHECK(near(a.up, 48.0, 1e-9) && near(a.down, 48.0, 1e-9) && near(a.side, (32.0 + 16.0) * 0.2, 1e-9), "a void in an upper floor: a hole");
+        CHECK(near(f.volume(), 48.0 * 0.2, 1e-9) && facesOutward(f), "the floor round the void is a closed slab, faces out (into the well)");
+    }
+    {   // a laid floor: boards (wood 4 m × 20 cm, 4 mm joints) in rows along the room, every other row shifted half a board
+        Plan p = defaultPlan();
+        room(p, 0, "wood", rect(0, 0, 10, 4));
+        MeshOptions pc; pc.pieces = true; pc.planKey = "t";
+        const Mesh m = elementMesh(p, 0, p.levels[0].elements[0], pc);
+        double boards = 0, bed = 0, longest = 0;
+        int nBoards = 0;
+        bool flat = true, inside = true;
+        std::vector<std::pair<Vec2, Vec2>> boxes;
+        for (const MeshPiece& q : m.pieces) {
+            double zt = -1e9, zb = 1e9;
+            Vec2 lo{ 1e9, 1e9 }, hi{ -1e9, -1e9 };
+            for (size_t i = 0; i < q.a.size(); ++i) {
+                zb = std::min(zb, std::min(q.a[i].z, q.b[i].z)); zt = std::max(zt, std::max(q.a[i].z, q.b[i].z));
+                for (const Vec3& v : { q.a[i], q.b[i] }) { lo.x = std::min(lo.x, v.x); lo.y = std::min(lo.y, v.y); hi.x = std::max(hi.x, v.x); hi.y = std::max(hi.y, v.y); }
+            }
+            if (lo.x < -1e-9 || lo.y < -1e-9 || hi.x > 10 + 1e-9 || hi.y > 4 + 1e-9) inside = false;
+            if (q.key.rfind("wood", 0) == 0) {
+                ++nBoards; boards += capArea(q.b);
+                longest = std::max(longest, std::max(hi.x - lo.x, hi.y - lo.y));
+                flat = flat && near(zt, 0.0) && near(zb, -0.04);
+                boxes.push_back({ lo, hi });
+            } else if (q.key.rfind("mortar", 0) == 0) { bed += capArea(q.b); flat = flat && near(zt, -0.04) && near(zb, -0.3); }
+        }
+        bool overlap = false;
+        for (size_t i = 0; i < boxes.size() && !overlap; ++i)
+            for (size_t j = i + 1; j < boxes.size(); ++j)
+                if (std::min(boxes[i].second.x, boxes[j].second.x) - std::max(boxes[i].first.x, boxes[j].first.x) > 1e-9 &&
+                    std::min(boxes[i].second.y, boxes[j].second.y) - std::max(boxes[i].first.y, boxes[j].first.y) > 1e-9) { overlap = true; break; }
+        // 20 rows of 0.196 m; each row 9.99 m of board (3 boards, 4 mm joints, the bond's half board at one end).
+        CHECK(nBoards == 60 && near(boards, 20 * 0.196 * 9.99, 1e-6) && near(longest, 3.996, 1e-9), "a laid floor: its boards, 4 mm joints, running bond");
+        CHECK(near(bed, 40.0, 1e-9) && flat && inside && !overlap && m.parts.empty(), "boards 4 cm on a mortar bed, inside the room, none on another");
+        // Under a pool drawn over it: no board there, the bed cut too.
+        room(p, 0, "water", rect(4, 1, 6, 3));
+        const Mesh c = elementMesh(p, 0, p.levels[0].elements[0], pc);
+        double cb = 0, cbed = 0;
+        bool under = false;
+        for (const MeshPiece& q : c.pieces) {
+            Vec2 s{};
+            for (const Vec3& v : q.b) { s.x += v.x; s.y += v.y; }
+            s = s / (double)q.b.size();
+            if (s.x > 4 && s.x < 6 && s.y > 1 && s.y < 3) under = true;
+            (q.key.rfind("wood", 0) == 0 ? cb : cbed) += capArea(q.b);
+        }
+        CHECK(!under && near(cbed, 36.0, 1e-9) && cb < boards - 3.5 && cb > boards - 4.2, "a laid floor cut around what is drawn over it");
+        // The editor's preview (not laid): one floor, as before.
+        CHECK(elementMesh(p, 0, p.levels[0].elements[0], solid).pieces.empty(), "the preview lays no pieces");
+    }
+}
+
+// The real plans: no point of any floor lies under another floor at the same height (sampled every 10 cm), in the
+// preview and in the game's laid pieces.
+static void testRealFloors() {
+    std::string dir;
+    if (const char* d = std::getenv("HARUKA_PLANS_DIR")) dir = d;
+    if (dir.empty() || !std::filesystem::exists(dir)) return;
+    std::printf("-- real plans: floors\n");
+    std::vector<std::string> files;
+    for (const auto& de : std::filesystem::directory_iterator(dir))
+        if (de.path().extension() == ".plan") files.push_back(de.path().string());
+    std::sort(files.begin(), files.end());
+    double twiceSolid = 0, twicePieces = 0, coverSolid = 0;
+    size_t pieces = 0;
+    const double cell = 0.1;
+    for (const std::string& path : files) {
+        Plan p;
+        { std::ifstream f(path); std::string txt((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); if (!fromJson(txt, p)) continue; }
+        if (p.roof.empty()) continue;   // maps (the island, the capital)
+        double tS = 0, tP = 0;
+        for (int li = 0; li < (int)p.levels.size(); ++li) {
+            if (p.levels[(size_t)li].isView()) continue;
+            // (x, y, z) → how many floors lie there.
+            std::map<std::tuple<long, long, long>, int> hitS, hitP;
+            auto stamp = [&](const std::vector<Vec3>& tri) {
+                Vec2 lo{ 1e300, 1e300 }, hi{ -1e300, -1e300 };
+                for (const Vec3& v : tri) { lo.x = std::min(lo.x, v.x); lo.y = std::min(lo.y, v.y); hi.x = std::max(hi.x, v.x); hi.y = std::max(hi.y, v.y); }
+                const long z = std::lround(tri[0].z * 1000.0);
+                std::vector<std::tuple<long, long, long>> mine;
+                for (long ix = (long)std::ceil(lo.x / cell - 0.5); (ix + 0.5) * cell < hi.x; ++ix)
+                    for (long iy = (long)std::ceil(lo.y / cell - 0.5); (iy + 0.5) * cell < hi.y; ++iy) {
+                        const Vec2 s{ (ix + 0.5) * cell, (iy + 0.5) * cell };
+                        std::vector<Vec2> t2;
+                        for (const Vec3& v : tri) t2.push_back({ v.x, v.y });
+                        if (pointInPolygon(s, t2)) mine.push_back({ ix, iy, z });
+                    }
+                return mine;
+            };
+            for (const Element& e : p.levels[(size_t)li].elements) {
+                if (e.kind != Kind::Outline || e.height > 0.0) continue;
+                MeshOptions so; so.laid = false;
+                const Mesh ms = elementMesh(p, li, e, so);
+                std::set<std::tuple<long, long, long>> once;
+                for (const MeshPart& part : ms.parts)
+                    for (size_t t = 0; t + 2 < part.idx.size(); t += 3) {
+                        if (part.nrm[part.idx[t]].z < 0.5) continue;
+                        for (const auto& k : stamp({ part.pos[part.idx[t]], part.pos[part.idx[t + 1]], part.pos[part.idx[t + 2]] })) once.insert(k);
+                    }
+                for (const auto& k : once) ++hitS[k];
+                MeshOptions po; po.pieces = true;
+                const Mesh mp = elementMesh(p, li, e, po);
+                pieces += mp.pieces.size();
+                std::set<std::tuple<long, long, long>> onceP;
+                for (const MeshPiece& q : mp.pieces) {
+                    const std::vector<Vec3>& top = q.a[0].z > q.b[0].z ? q.a : q.b;
+                    for (size_t i = 1; i + 1 < top.size(); ++i)
+                        for (const auto& k : stamp({ top[0], top[i], top[i + 1] })) onceP.insert(k);
+                }
+                for (const auto& k : onceP) ++hitP[k];
+            }
+            for (const auto& [k, n] : hitS) { coverSolid += cell * cell; if (n > 1) tS += cell * cell; }
+            for (const auto& [k, n] : hitP) if (n > 1) tP += cell * cell;
+        }
+        if (tS > 0 || tP > 0) std::printf("  %s: %.1f m² of floor on floor (preview), %.1f m² (laid)\n", std::filesystem::path(path).stem().c_str(), tS, tP);
+        twiceSolid += tS; twicePieces += tP;
+    }
+    std::printf("  floors %.0f m², %zu laid pieces\n", coverSolid, pieces);
+    CHECK(twiceSolid == 0.0, "real plans: no floor lies on another floor (preview)");
+    CHECK(twicePieces == 0.0, "real plans: no laid piece lies on another floor's");
+}
+
+// Small 3D helpers for the game export test (the world objects are on a sphere).
+struct W3t { double x = 0, y = 0, z = 0; };
+static W3t subT(const W3t& a, const W3t& b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+static double lenT(const W3t& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+static W3t normT(const W3t& a) { const double l = lenT(a); return { a.x / l, a.y / l, a.z / l }; }
+static W3t dirLatLon(double latDeg, double lonDeg) {
+    const double la = latDeg * M_PI / 180.0, lo = lonDeg * M_PI / 180.0;
+    return { std::cos(la) * std::cos(lo), std::sin(la), std::cos(la) * std::sin(lo) };
+}
+static W3t rotT(const std::array<double, 4>& q, const W3t& v) {   // q = (w, x, y, z)
+    const double w = q[0], x = q[1], y = q[2], z = q[3];
+    const double tx = 2 * (y * v.z - z * v.y), ty = 2 * (z * v.x - x * v.z), tz = 2 * (x * v.y - y * v.x);
+    return { v.x + w * tx + (y * tz - z * ty), v.y + w * ty + (z * tx - x * tz), v.z + w * tz + (x * ty - y * tx) };
 }
 
 static void testGameExport(const char* outDir) {
@@ -1484,6 +1736,11 @@ static void testGameExport(const char* outDir) {
     ref(house, "column.plan", { -5, 0 });
     Plan town = defaultPlan(); town.name = "Town";
     { Element sq; sq.id = town.newId(); sq.kind = Kind::Outline; sq.pts = { { -50, -50 }, { 50, -50 }, { 50, 50 }, { -50, 50 } }; town.levels[0].elements.push_back(sq); }
+    // Two ZONES OF THE TERRAIN: the town at 20 m (an L: concave), a harbour at 2 m over its corner (later: it wins).
+    { Element z; z.id = town.newId(); z.kind = Kind::Outline; z.name = "Upper town"; z.data["ground"] = "20";
+      z.pts = { { -60, -60 }, { 60, -60 }, { 60, 0 }, { 0, 0 }, { 0, 60 }, { -60, 60 } }; town.levels[0].elements.push_back(z);
+      Element h; h.id = town.newId(); h.kind = Kind::Outline; h.name = "Harbour"; h.data["ground"] = "2"; h.data["margin"] = "6";
+      h.pts = { { 30, -60 }, { 60, -60 }, { 60, -30 }, { 30, -30 } }; town.levels[0].elements.push_back(h); }
     ref(town, "house.plan", { 0, 0 });
     ref(town, "house.plan", { 20, 0 }, 90.0);
     ref(town, "house.plan", { 0, 30 }, 0.0, 2.0);
@@ -1523,70 +1780,1014 @@ static void testGameExport(const char* outDir) {
     }
     CHECK(findGeoAnchor(townAbs, worldAbs, resolver).ok == false, "a root that is not georeferenced: no anchor");
 
-    // The export.
+    // The export: ordinary WORLD OBJECTS on the planet of the game project that holds the output (its scene's planet).
     GameExportOptions go; go.resolver = resolver; go.geoRoot = worldAbs;
     const fs::path out = root / "out";
+    {
+        GameExportOptions none = go;
+        CHECK(!exportForGame(town, townAbs, out.string(), none).ok, "without a planet to put it on: refused");
+        CHECK(!setScenePlanet(none, out.string(), &err), "no game project (no scenes folder) holds it: no planet");
+    }
+    const double PC[3] = { 1.0e8, -2.0e5, 3.0e4 };
+    fs::create_directories(root / "scenes");
+    {
+        std::ofstream sf(root / "scenes" / "main.scene");
+        sf << nlohmann::json{ { "sceneName", "main" }, { "objects", { { { "name", "Moon" }, { "type", "Planet" }, { "position", { 5.0, 5.0, 5.0 } }, { "scale", { 1737000.0, 1737000.0, 1737000.0 } }, { "surface", nlohmann::json::object() } },
+                                                                   { { "name", "Earth" }, { "type", "Planet" }, { "position", { PC[0], PC[1], PC[2] } }, { "scale", { R, R, R } }, { "surface", nlohmann::json::object() } } } } }.dump();
+    }
+    CHECK(setScenePlanet(go, out.string(), &err) && go.havePlanet && go.planetCenter[0] == PC[0] && go.planetCenter[2] == PC[2] && go.planetRadiusM == R,
+          "the planet: the scene's object with a surface of the georeferenced radius (not the moon)");
     const GameExportResult r = exportForGame(town, townAbs, out.string(), go);
     CHECK(r.ok, "exported");
-    CHECK(r.models == 4, "four models: the town's own ground, the house, the column, the house's door leaf (each ONCE)");
-    CHECK(r.placements == 1 + 3 + 6 + 3, "placements: the town, 3 houses, 2 columns and a door leaf each");
-    CHECK(r.geo.ok && near(r.geo.headingDeg, 30.0), "the geo anchor goes in");
-    std::ifstream jf(out / "settlement.json");
+    if (!r.ok) std::printf("    %s\n", r.error.c_str());
+    CHECK(r.models == 3, "three models: the house, the column, the house's door leaf (each ONCE); the town itself is never one (never placed)");
+    CHECK(r.placements == 1 + 3 + 6 + 3 && r.objects == 12 && r.hinges == 3, "placements: the town, 3 houses, 2 columns and a door leaf each; the site is not an object");
+    CHECK(r.geo.ok && near(r.geo.headingDeg, 30.0), "the geo anchor");
+    std::ifstream jf(out / kObjectsFile);
     const nlohmann::json doc = nlohmann::json::parse(jf, nullptr, false);
-    CHECK(!doc.is_discarded() && doc["format"] == "haruka-settlement" && doc["models"].size() == 4 && doc["placements"].size() == 13, "settlement.json");
-    int houseM = -1, colM = -1;
-    for (size_t i = 0; i < doc["models"].size(); ++i) {
-        if (doc["models"][i]["name"] == "house") houseM = (int)i;
-        if (doc["models"][i]["name"] == "column") colM = (int)i;
+    CHECK(!doc.is_discarded() && doc["objects"].is_array() && doc["templates"].contains("m/house") && doc["templates"].contains("terrain") &&
+          doc["templates"]["m/house"]["type"] == "Model" && doc["templates"]["terrain"]["type"] == "TerrainPad" && doc["templates"]["m/house"].contains("flags") &&
+          doc["templates"]["m/house"].contains("lod") && doc["templates"]["m/house"]["components"].contains("collider"),
+          "objects.json: a scene's objects; what a model's uses share (type, flags, files, levels, collision) in ITS template, once");
+    // Each object as the game's loader sees it: its template merged under it (the object's own fields win).
+    auto merged = [&](nlohmann::json o) {
+        if (o.contains("template")) {
+            const nlohmann::json& t = doc["templates"][o["template"].get<std::string>()];
+            for (auto it = t.begin(); it != t.end(); ++it) {
+                if (!o.contains(it.key())) o[it.key()] = it.value();
+                else if (o[it.key()].is_object() && it.value().is_object()) for (auto jt = it.value().begin(); jt != it.value().end(); ++jt) if (!o[it.key()].contains(jt.key())) o[it.key()][jt.key()] = jt.value();
+            }
+        }
+        if (!o.contains("scale")) o["scale"] = { 1.0, 1.0, 1.0 };   // the loader's default
+        return o;
+    };
+    const W3t P{ PC[0], PC[1], PC[2] };
+    std::vector<nlohmann::json> houses, cols, leaves, zonesT, grounds;
+    for (const auto& raw : doc["objects"]) {
+        const nlohmann::json o = merged(raw);
+        const std::string n = o["name"];
+        if (n.rfind("town/house#", 0) == 0) houses.push_back(o);
+        else if (n.rfind("town/column#", 0) == 0) cols.push_back(o);
+        else if (n.rfind("town/door_", 0) == 0) leaves.push_back(o);
+        else if (n.rfind("town/terrain/", 0) == 0) zonesT.push_back(o);
+        else if (n.rfind("town/ground/", 0) == 0) grounds.push_back(o);
     }
-    CHECK(houseM >= 0 && colM >= 0, "models named after their plans");
+    CHECK(houses.size() == 3 && cols.size() == 6 && leaves.size() == 3 && grounds.size() == 3 && zonesT.size() == 3 && r.terrainShapes == 6,
+          "3 houses, 6 columns, 3 door leaves; 3 zone pieces (the L in two + the harbour) and a levelled ground per house");
+    // The zones come FIRST, in plan order (a house's own ground comes after them and wins under it).
+    {
+        size_t lastZone = 0, firstGround = 1u << 30, i = 0;
+        for (const auto& o : doc["objects"]) {
+            const std::string n = o["name"];
+            if (n.rfind("town/terrain/", 0) == 0) lastZone = i;
+            if (n.rfind("town/ground/", 0) == 0) firstGround = std::min(firstGround, i);
+            ++i;
+        }
+        CHECK(lastZone < firstGround && zonesT[0]["name"].get<std::string>().find("Upper town") != std::string::npos &&
+              zonesT[2]["name"].get<std::string>().find("Harbour") != std::string::npos, "terrain shapes: the zones in plan order, then the houses' grounds");
+    }
+    // Zone shapes: their ground, the slope (the harbour's given; the town's 1.5 × 20 m of drop from the flat around).
+    double areaUpper = 0.0;
+    bool polysOk = true;
+    for (const auto& z : zonesT) {
+        std::vector<Vec2> q;
+        for (const auto& v : z["properties"]["polygon"]) q.push_back({ v[0].get<double>(), v[1].get<double>() });
+        polysOk = polysOk && q.size() >= 3 && q.size() <= 8;
+        if (z["name"].get<std::string>().find("Upper town") != std::string::npos) areaUpper += std::abs(polygonArea(q));
+    }
+    CHECK(polysOk && near(zonesT[0]["properties"]["heightM"].get<double>(), 20.0) && near(zonesT[0]["properties"]["marginM"].get<double>(), 30.0) &&
+          near(zonesT[2]["properties"]["heightM"].get<double>(), 2.0) && near(zonesT[2]["properties"]["marginM"].get<double>(), 6.0),
+          "zone shapes: ≤ 8 corners, their ground and slope");
+    CHECK(near(areaUpper, 120.0 * 120.0 - 60.0 * 60.0, 0.05), "the L's two pieces cover it (on the sphere, to centimetres)");
+    // Every model: its file and levels exist, its collision mesh (a door: its hinge instead).
     bool filesOk = true;
-    for (const auto& m : doc["models"]) for (const auto& l : m["lods"]) filesOk = filesOk && fs::is_regular_file(out / l["file"].get<std::string>());
-    CHECK(filesOk && doc["models"][houseM]["lods"].size() == 3, "every LOD written");
-    // The house's model has no columns in it (they are placements): its bounds are the walls' (±4.15 m in x).
-    CHECK(near(doc["models"][houseM]["bounds"]["max"][0].get<double>(), 4.15, 1e-6), "references are not baked into the model");
-    const auto& L = doc["models"][houseM]["lods"];
-    CHECK(L[0]["triangles"].get<size_t>() > L[2]["triangles"].get<size_t>(), "the far LOD is coarser (the arch drawn flat)");
-    CHECK(doc["models"][houseM]["footprint"].size() == 4, "the footprint: the walls' outer corners");
-    // Each column stands on its house, in the town's axes: the turned house (90° at (20, 0)) has its columns at (20, ±5).
-    int onTurned = 0, onBig = 0;
-    for (const auto& p : doc["placements"]) {
-        if (p["model"] != colM) continue;
-        const int parent = p["parent"];
-        CHECK(parent >= 0 && doc["placements"][parent]["model"] == houseM, "a column's parent is its house");
-        const auto& pos = p["position"];
-        if (near(pos[0].get<double>(), 20.0, 1e-9) && near(std::abs(pos[1].get<double>()), 5.0, 1e-9) && near(p["rotationDeg"].get<double>(), 90.0)) ++onTurned;
-        if (near(std::abs(pos[0].get<double>()), 10.0, 1e-9) && near(pos[1].get<double>(), 30.0, 1e-9) && near(p.value("scale", 1.0), 2.0)) ++onBig;
+    for (const auto* list : { &houses, &cols, &leaves })
+        for (const auto& o : *list) {
+            filesOk = filesOk && fs::is_regular_file(out / o["modelPath"].get<std::string>()) && o["lod"]["assets"].size() == 3 && o["lod"]["radius"].get<double>() > 0.0;
+            for (const auto& a : o["lod"]["assets"]) filesOk = filesOk && fs::is_regular_file(out / a.get<std::string>());
+        }
+    CHECK(filesOk, "every model and level written, paths relative to objects.json");
+    bool colliders = true;
+    for (const auto* list : { &houses, &cols }) for (const auto& o : *list) colliders = colliders && fs::is_regular_file(out / o["components"]["collider"]["mesh"].get<std::string>());
+    for (const auto& o : leaves) colliders = colliders && !o["components"].contains("collider") && o["components"].contains("hinge");
+    CHECK(colliders, "houses and columns collide with their mesh; door leaves turn on a hinge instead");
+    // Where they are: the town's 0,0 is the anchor; the house there stands on its ground, its own vertical up.
+    auto posOf = [](const nlohmann::json& o) { return W3t{ o["position"][0].get<double>(), o["position"][1].get<double>(), o["position"][2].get<double>() }; };
+    auto quatOf = [](const nlohmann::json& o) { return std::array<double, 4>{ o["orientation"][0].get<double>(), o["orientation"][1].get<double>(), o["orientation"][2].get<double>(), o["orientation"][3].get<double>() }; };
+    const W3t anchor = dirLatLon(a.latDeg, -a.lonDeg);
+    const nlohmann::json* atZero = nullptr;
+    for (const auto& o : houses) if (near(o["scale"][0].get<double>(), 1.0) && lenT(subT(normT(subT(posOf(o), P)), anchor)) < 1e-10 * 1e3) atZero = &o;
+    CHECK(atZero != nullptr, "the house at the town's 0,0 is on the anchor's vertical");
+    bool heights = true;
+    for (const auto& o : houses) {
+        const double hM = lenT(subT(posOf(o), P)) - R;
+        heights = heights && hM > 18.0 && hM < 20.5;
+        const W3t up = rotT(quatOf(o), { 0.0, 1.0, 0.0 });
+        heights = heights && lenT(subT(up, normT(subT(posOf(o), P)))) < 1e-9;   // its +Y = its own vertical
     }
-    CHECK(onTurned == 2 && onBig == 2, "nested placements composed: turned with their house, scaled with it");
-    for (const auto& p : doc["placements"]) if (p["model"] == houseM) { CHECK(p["parent"].get<int>() == 0, "a house stands on the town (placement 0)"); break; }
-    // The DOOR: a leaf of its own model (1.2 × 2.4, arched like its opening), a child of its house, with a hinge. In the
-    // unturned house at (0, 0): the opening is 4 m along the wall from (−4, −3) toward (4, −3), so its jambs are at
-    // x = ±0.6, y = −3; it opens toward the wall's left (+y, inside): the hinge on jamb A, the leaf inside that face
-    // (0.15 − 0.04 m in from the wall's centre line), turning positively about z up to 100°.
-    int leafM = -1;
-    for (size_t i = 0; i < doc["models"].size(); ++i) if (doc["models"][i]["name"].get<std::string>().rfind("door_", 0) == 0) leafM = (int)i;
-    CHECK(leafM >= 0 && near(doc["models"][leafM]["bounds"]["max"][0].get<double>(), 1.2, 1e-9) &&
-          near(doc["models"][leafM]["bounds"]["max"][2].get<double>(), 2.4, 1e-9) && near(doc["models"][leafM]["bounds"]["max"][1].get<double>(), 0.04, 1e-9),
-          "the door leaf: 1.2 wide, 2.4 high (the arch's apex), 8 cm thick, hinge on its z axis");
-    int leaves = 0, leafOnPlain = 0;
-    for (const auto& p : doc["placements"]) {
-        if (p["model"] != leafM) continue;
-        ++leaves;
-        const int parent = p["parent"];
-        CHECK(parent >= 0 && doc["placements"][parent]["model"] == houseM, "a door leaf's parent is its house");
-        CHECK(p.contains("joint") && p["joint"]["type"] == "hinge" && near(p["joint"]["limitsDeg"][0].get<double>(), 0.0) &&
-              near(p["joint"]["limitsDeg"][1].get<double>(), 100.0), "the leaf has its hinge, opening 0 → 100°");
-        const auto& pos = p["position"];
-        if (near(pos[0].get<double>(), -0.6, 1e-9) && near(pos[1].get<double>(), -2.89, 1e-9) && near(p["rotationDeg"].get<double>(), 0.0)) ++leafOnPlain;
+    CHECK(heights, "every house on the town's ground (the 20 m zone, its slope where it overhangs) and upright on its own vertical");
+    bool groundsOk = true;
+    for (const auto& g : grounds) {
+        const double padH = g["properties"]["heightM"].get<double>(), at = lenT(subT(posOf(g), P)) - R;
+        groundsOk = groundsOk && near(padH, at - kFloorAboveGroundM, 1e-3) && g["properties"]["polygon"].size() == 4 && g["properties"]["marginM"].get<double>() >= kMinMarginM;
     }
-    CHECK(leaves == 3 && leafOnPlain == 1, "one leaf per house; in the plain house at the hinge jamb, inside the face it opens toward");
-    bool othersNoJoint = true;
-    for (const auto& p : doc["placements"]) if (p["model"] != leafM && p.contains("joint")) othersNoJoint = false;
-    CHECK(othersNoJoint, "only doors have joints");
+    CHECK(groundsOk, "each house levels its footprint 10 cm below its floor");
+    // Nested pieces rigid with their house: columns 5 m off (10 on the ×2 house), the door leaf at its jamb.
+    int colsOk = 0;
+    for (const auto& c : cols) {
+        double best = 1e30; const nlohmann::json* hb = nullptr;
+        for (const auto& hh : houses) { const double d = lenT(subT(posOf(c), posOf(hh))); if (d < best) { best = d; hb = &hh; } }
+        const double want = 5.0 * hb->at("scale")[0].get<double>();
+        colsOk += near(best, want, 1e-3);   // positions are written to 0.1 mm
+    }
+    CHECK(colsOk == 6, "columns stand on their house: 5 m off its origin, 10 m on the house drawn ×2");
+    {
+        const nlohmann::json* leafPlain = nullptr;
+        for (const auto& l : leaves) if (lenT(subT(posOf(l), posOf(*atZero))) < 3.5) leafPlain = &l;
+        CHECK(leafPlain && near(lenT(subT(posOf(*leafPlain), posOf(*atZero))), std::sqrt(0.6 * 0.6 + 2.89 * 2.89), 1e-3), "the door leaf at its hinge jamb (0.6, 2.89 m from the house's 0)");
+        if (leafPlain) {
+            const auto& hg = (*leafPlain)["components"]["hinge"];
+            CHECK(near(hg["axis"][1].get<double>(), 1.0) && near(hg["limitsDeg"][1].get<double>(), 100.0) && near(hg["boxMax"][0].get<double>(), 1.2, 1e-9) &&
+                  near(hg["boxMax"][1].get<double>(), 2.4, 1e-9) && near(hg["boxMin"][2].get<double>(), -0.04, 1e-9), "its hinge: the model's up axis, 0 → 100°, its box (1.2 × 2.4 × 0.08)");
+        }
+    }
+    // The turned house (90° in the town) is turned 90° from the plain one about the vertical.
+    {
+        const nlohmann::json* turned = nullptr;
+        for (const auto& o : houses) if (&o != atZero && near(o["scale"][0].get<double>(), 1.0)) turned = &o;
+        const W3t x0 = rotT(quatOf(*atZero), { 1.0, 0.0, 0.0 }), x1 = rotT(quatOf(*turned), { 1.0, 0.0, 0.0 });
+        CHECK(std::abs(x0.x * x1.x + x0.y * x1.y + x0.z * x1.z) < 1e-5, "the turned house's x is square to the plain one's");
+    }
+    // A zone lays no floor: the town's own ground model is the square only.
+    const Mesh zm = elementMesh(town, 0, town.levels[0].elements[1], MeshOptions{});
+    CHECK(zm.empty() && isTerrainZone(town.levels[0].elements[1]) && !isTerrainZone(town.levels[0].elements[0]), "a terrain zone gives no geometry");
+    {   // Convex pieces of a 48-gon (a round terrace) and of a comb: convex, ≤ 8 corners, the same area, no overlap.
+        std::vector<Vec2> circle, comb;
+        for (int i = 0; i < 48; ++i) circle.push_back({ 470.0 * std::cos(2 * M_PI * i / 48), 470.0 * std::sin(2 * M_PI * i / 48) });
+        comb = { { 0, 0 }, { 10, 0 }, { 10, 5 }, { 8, 5 }, { 8, 2 }, { 6, 2 }, { 6, 5 }, { 4, 5 }, { 4, 2 }, { 2, 2 }, { 2, 5 }, { 0, 5 } };
+        for (const auto& poly : { circle, comb }) {
+            const auto pcs = convexPieces(poly, 8);
+            double a = 0.0;
+            bool ok = !pcs.empty();
+            for (const auto& q : pcs) {
+                a += polygonArea(q);
+                ok = ok && q.size() >= 3 && q.size() <= 8;
+                for (size_t i = 0; ok && i < q.size(); ++i) {
+                    const Vec2 u = q[(i + 1) % q.size()] - q[i], w = q[(i + 2) % q.size()] - q[(i + 1) % q.size()];
+                    ok = u.x * w.y - u.y * w.x > -1e-9;
+                }
+            }
+            CHECK(ok && near(a, std::abs(polygonArea(poly)), 1e-6), "convex pieces: convex, at most 8 corners, covering the polygon exactly");
+        }
+        CHECK(convexPieces(circle, 8).size() <= 8, "a 48-gon in few pieces (merged, not 46 triangles)");
+    }
     // The hull.
     const auto hull = convexHull({ { 0, 0 }, { 2, 0 }, { 1, 1 }, { 2, 2 }, { 0, 2 }, { 1, 0 } });
     CHECK(hull.size() == 4 && polygonArea(hull) > 0, "convex hull: the square's corners, counter-clockwise");
+}
+
+
+// Walls laid in pieces (Material::Unit): courses with bond, cut at openings, voussoirs, lintels, mortar, render.
+static void testLaidWalls() {
+    std::printf("laid walls\n");
+    auto planWith = [](double joint, const std::string& m2) {
+        Plan p = defaultPlan();
+        p.levels[0].height = 4.0;
+        for (Material& m : p.materials) if (m.id == "stone") { m.unit.len = 1.0; m.unit.height = 0.5; m.unit.joint = joint; m.unit.bond = true; }
+        Element w; w.id = p.newId(); w.kind = Kind::Line; w.thickness = 0.3; w.material = "stone"; w.material2 = m2; w.pts = { { 0, 0 }, { 10, 0 } };
+        p.levels[0].elements.push_back(w);
+        return p;
+    };
+    auto addOpening = [](Plan& p, const std::string& head, double height, double sill) {
+        Element o; o.id = p.newId(); o.kind = Kind::Opening; o.host = p.levels[0].elements[0].id; o.along = 5.0; o.width = 2.0;
+        o.height = height; o.base = sill; o.head = head;
+        p.levels[0].elements.push_back(o);
+    };
+    auto partVolume = [](const Mesh& m, const std::string& id) {
+        Mesh only;
+        for (const MeshPart& q : m.parts) if (q.key.rfind(id + "@", 0) == 0) only.parts.push_back(q);
+        return only.volume();
+    };
+    const double t = 0.3, full = 10.0 * 4.0;
+    {
+        // Dry laid, no openings: 8 courses, 10 MeshOptions{} pieces in the even ones, 9 + two halves in the odd (bond): 84 boxes
+        // that fill the wall exactly.
+        const Plan p = planWith(0.0, "");
+        const Mesh m = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+        CHECK(near(m.volume(), t * full, 1e-9), "dry laid wall: the pieces fill it exactly");
+        CHECK(m.triangles() == 84 * 12, "dry laid wall: 84 pieces (10 + 11 per pair of courses)");
+        MeshOptions far; far.detail = 1;
+        const Mesh solid = elementMesh(p, 0, p.levels[0].elements[0], far);
+        CHECK(near(solid.volume(), t * full, 1e-9) && solid.triangles() == 12, "far away (detail 1): one block");
+    }
+    {
+        // A flat-headed door 2 × 3: a lintel 2.6 × 0.5 over it, the courses cut around both; still exactly the wall less the hole.
+        Plan p = planWith(0.0, "");
+        addOpening(p, "flat", 3.0, 0.0);
+        const Mesh m = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+        CHECK(near(m.volume(), t * (full - 6.0), 1e-9), "door under a lintel: wall minus the hole");
+        bool lintel = false, inHole = false;
+        for (const MeshPart& q : m.parts) for (const Vec3& v : q.pos) {
+            if (near(v.x, 3.7, 1e-9) && near(v.z, 3.5, 1e-9)) lintel = true;
+            if (v.x > 4.0 + 1e-9 && v.x < 6.0 - 1e-9 && v.z < 3.0 - 1e-9) inHole = true;
+        }
+        CHECK(lintel, "the lintel bears 0.3 m on each side, one course high");
+        CHECK(!inHole, "no piece in the opening");
+    }
+    {
+        // A round arch (springing 2 m, rise 1 m): voussoirs about one course long (3 per half → the intrados is 6 chords)
+        // under the courses; together exactly the wall less the opening.
+        Plan p = planWith(0.0, "");
+        addOpening(p, "arch", 3.0, 0.0);
+        const Mesh m = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+        const double semi = 0.5 * 6 * std::sin(M_PI / 6);
+        CHECK(near(m.volume(), t * (full - 4.0 - semi), 1e-9), "arch in voussoirs: wall minus the rectangle and the 6-chord half circle");
+        Vec3 lo, hi; m.bounds(lo, hi);
+        CHECK(near(hi.z, 4.0) && near(lo.z, 0.0) && near(lo.x, 0.0) && near(hi.x, 10.0), "inside the wall");
+    }
+    {
+        // Pointed head, window with a sill: still exact.
+        Plan p = planWith(0.0, "");
+        addOpening(p, "pointed", 2.6, 1.0);
+        const Mesh m = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+        CHECK(m.volume() < t * (full - 2.0 * (2.6 - std::sqrt(3.0))) && m.volume() > t * (full - 2.0 * 2.6), "pointed window: less than the rectangle part, more than the box");
+    }
+    {
+        // With joints: the pieces are smaller by the joint, the mortar core set back behind them fills between.
+        Plan p = planWith(0.01, "");
+        addOpening(p, "arch", 3.0, 0.0);
+        const Mesh m = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+        const double stone = partVolume(m, "stone"), mortar = partVolume(m, "mortar");
+        CHECK(stone > 0.9 * t * (full - 6.0) && stone < t * (full - 4.0), "jointed: the pieces less than the wall");
+        CHECK(mortar > 0.0 && mortar < t * full, "jointed: a mortar core");
+        Vec3 lo, hi;
+        Mesh core; for (const MeshPart& q : m.parts) if (q.key.rfind("mortar@", 0) == 0) core.parts.push_back(q);
+        core.bounds(lo, hi);
+        CHECK(lo.y > -0.15 + 0.01 && hi.y < 0.15 - 0.01, "the mortar is set back from both faces");
+    }
+    {
+        // Stone out, plaster in: the plaster is a continuous 2 cm render, the stone pieces the rest of the thickness.
+        Plan p = planWith(0.0, "plaster");
+        const Mesh m = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+        CHECK(near(partVolume(m, "plaster"), 0.02 * full, 1e-9), "render: 2 cm of plaster over the MeshOptions{} face");
+        CHECK(near(partVolume(m, "stone"), (t - 0.02) * full, 1e-9), "the stone, the rest");
+    }
+    {
+        // A closed 10 × 10 room: the pieces turn the corners on the mitres; dry laid they fill the band exactly.
+        Plan p = planWith(0.0, "");
+        Element& w = p.levels[0].elements[0];
+        w.pts = { { 0, 0 }, { 10, 0 }, { 10, 10 }, { 0, 10 } };
+        w.closed = true;
+        const Mesh m = elementMesh(p, 0, w, MeshOptions{});
+        CHECK(near(m.volume(), (10.3 * 10.3 - 9.7 * 9.7) * 4.0, 1e-9), "closed room laid: the band's volume exactly");
+    }
+    {
+        // JOINTED room: a joint that falls ON a corner (every course here: 1 m pieces, 10 m sides; and always at the
+        // seam of a closed wall) must still meet on the mitre. It left both pieces cut square half a joint off the vertex:
+        // a triangle of the outer face (half the thickness a side) empty — the black notches every other course in game.
+        Plan p = planWith(0.01, "");
+        Element& w = p.levels[0].elements[0];
+        w.pts = { { 0, 0 }, { 10, 0 }, { 10, 10 }, { 0, 10 } };
+        w.closed = true;
+        MeshOptions asPieces; asPieces.pieces = true;
+        const Mesh m = elementMesh(p, 0, w, asPieces);
+        auto inPiece = [](const MeshPiece& q, const Vec3& x) {
+            auto sub = [](const Vec3& a, const Vec3& b) { return Vec3{ a.x - b.x, a.y - b.y, a.z - b.z }; };
+            auto crs = [](const Vec3& a, const Vec3& b) { return Vec3{ a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; };
+            auto dt = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+            const size_t k = q.a.size();
+            Vec3 c{ 0, 0, 0 };
+            for (size_t i = 0; i < k; ++i) { c.x += q.a[i].x + q.b[i].x; c.y += q.a[i].y + q.b[i].y; c.z += q.a[i].z + q.b[i].z; }
+            c.x /= 2.0 * k; c.y /= 2.0 * k; c.z /= 2.0 * k;
+            auto side = [&](const Vec3& p0, const Vec3& p1, const Vec3& p2) {   // x on c's side of the plane (or on it)
+                const Vec3 nn = crs(sub(p1, p0), sub(p2, p0));
+                if (dt(nn, nn) < 1e-18) return true;
+                return dt(nn, sub(x, p0)) * dt(nn, sub(c, p0)) >= -1e-12;
+            };
+            if (!side(q.a[0], q.a[1], q.a[2]) || !side(q.b[0], q.b[1], q.b[2])) return false;
+            for (size_t i = 0; i < k; ++i) if (!side(q.a[i], q.a[(i + 1) % k], q.b[i])) return false;
+            return true;
+        };
+        int holes = 0, probes = 0;
+        const Vec2 corners[4] = { { -0.15, -0.15 }, { 10.15, -0.15 }, { 10.15, 10.15 }, { -0.15, 10.15 } };
+        for (int r = 0; r < 8; ++r) {
+            const double z = 0.25 + 0.5 * r;
+            for (const Vec2& cr : corners) {
+                const double sx = cr.x < 5 ? 1.0 : -1.0, sy = cr.y < 5 ? 1.0 : -1.0;   // towards the inside
+                for (const Vec2& d : { Vec2{ 0.10, 0.01 }, Vec2{ 0.01, 0.10 } }) {
+                    const Vec3 x{ cr.x + sx * d.x, cr.y + sy * d.y, z };
+                    bool in = false;
+                    for (const MeshPiece& q : m.pieces) if (q.key.rfind("stone@", 0) == 0 && inPiece(q, x)) { in = true; break; }
+                    ++probes; holes += in ? 0 : 1;
+                }
+            }
+        }
+        std::printf("  jointed room: %d of %d probes at the outer corners fall in no stone\n", holes, probes);
+        CHECK(holes == 0, "jointed closed room: the outer corners are stone in every course (joints on a corner meet on the mitre)");
+    }
+    {
+        // Plaster on both faces: a finish; behind it, its core (brick in the default palette) laid in courses.
+        Plan p = planWith(0.0, "");
+        p.levels[0].elements[0].material = "plaster";
+        for (Material& mt : p.materials) if (mt.id == "brick") mt.unit.joint = 0.0;   // dry: the core fills exactly
+        const Mesh m = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+        CHECK(near(partVolume(m, "plaster"), 2 * 0.02 * full, 1e-9), "plaster wall: 2 cm finish on each face");
+        CHECK(near(partVolume(m, "brick"), (t - 0.04) * full, 1e-6), "plaster wall: brick core behind");
+        size_t brickTris = 0;
+        for (const MeshPart& q : m.parts) if (q.key.rfind("brick@", 0) == 0) brickTris += q.idx.size() / 3;
+        CHECK(brickTris > 12 * 1000, "the core is laid brick by brick (53 courses of 7.5 cm)");
+        MeshOptions far; far.detail = 1;
+        CHECK(elementMesh(p, 0, p.levels[0].elements[0], far).triangles() == 12, "far away: one block");
+        for (Material& mt : p.materials) if (mt.id == "plaster") mt.core.clear();
+        CHECK(elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{}).triangles() == 12, "no core: one block");
+    }
+    {
+        // Stone and brick faces: two wythes, half the thickness each.
+        Plan p = planWith(0.0, "brick");
+        for (Material& mt : p.materials) if (mt.id == "brick") mt.unit.joint = 0.0;
+        const Mesh m = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+        CHECK(near(partVolume(m, "stone"), 0.5 * t * full, 1e-9) && near(partVolume(m, "brick"), 0.5 * t * full, 1e-6), "two wythes, half each");
+    }
+    {
+        // The preview (the editor's 3D view): walls as blocks, the same outside as the laid wall.
+        Plan p = planWith(0.0, "");
+        addOpening(p, "arch", 3.0, 0.0);
+        MeshOptions prev; prev.laid = false;
+        const Mesh a = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{}), b = elementMesh(p, 0, p.levels[0].elements[0], prev);
+        Vec3 lo, hi, lo2, hi2; a.bounds(lo, hi); b.bounds(lo2, hi2);
+        CHECK(b.triangles() * 4 < a.triangles() && near(lo.x, lo2.x) && near(hi.x, hi2.x) && near(hi.z, hi2.z) && near(lo.y, lo2.y),
+              "preview: a block wall, same bounds, a fraction of the triangles");
+    }
+    {
+        // AS PIECES (MeshOptions::pieces, for the game): the same solids, kept as data — no faces for the laid wall,
+        // and every piece's volume adds up to what the faces enclose (bricks, mortar, plaster alike).
+        auto pieceVolume = [](const Mesh& m, const std::string& id) {
+            double v = 0.0;
+            for (const MeshPiece& q : m.pieces) {
+                if (!id.empty() && q.key.rfind(id + "@", 0) != 0) continue;
+                const size_t k = q.a.size();
+                auto tri = [&](const Vec3& a, const Vec3& b, const Vec3& c) {
+                    v += a.x * (b.y * c.z - b.z * c.y) - a.y * (b.x * c.z - b.z * c.x) + a.z * (b.x * c.y - b.y * c.x);
+                };
+                for (size_t i = 1; i + 1 < k; ++i) { tri(q.a[0], q.a[i + 1], q.a[i]); tri(q.b[0], q.b[i], q.b[i + 1]); }
+                for (size_t i = 0; i < k; ++i) { const size_t j = (i + 1) % k; tri(q.a[i], q.a[j], q.b[j]); tri(q.a[i], q.b[j], q.b[i]); }
+            }
+            return std::abs(v / 6.0);
+        };
+        auto pieceVolumeAbs = [&](const Mesh& m, const std::string& id) {
+            // each piece on its own (orientations differ between pieces)
+            double tot = 0.0;
+            for (const MeshPiece& q : m.pieces) {
+                if (!id.empty() && q.key.rfind(id + "@", 0) != 0) continue;
+                Mesh one; one.pieces = { q };
+                tot += pieceVolume(one, "");
+            }
+            return tot;
+        };
+        MeshOptions asPieces; asPieces.pieces = true;
+        {
+            Plan p = planWith(0.0, "");
+            addOpening(p, "flat", 3.0, 0.0);
+            const Mesh f = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+            const Mesh q = elementMesh(p, 0, p.levels[0].elements[0], asPieces);
+            CHECK(q.parts.empty() && !q.pieces.empty() && !q.empty(), "as pieces: no faces, the pieces");
+            CHECK(near(pieceVolumeAbs(q, "stone"), f.volume(), 1e-9), "as pieces: the same stone as the faces enclose");
+            Vec3 lo, hi, lo2, hi2; f.bounds(lo, hi); q.bounds(lo2, hi2);
+            CHECK(near(lo.x, lo2.x) && near(hi.x, hi2.x) && near(hi.z, hi2.z) && near(lo.y, lo2.y) && near(hi.y, hi2.y), "as pieces: same bounds");
+        }
+        {
+            // Plaster on brick with mortar joints and a door: the plaster and the mortar as pieces too, same volumes.
+            Plan p = planWith(0.0, "");
+            p.levels[0].elements[0].material = "plaster";
+            addOpening(p, "flat", 2.5, 0.0);
+            addOpening(p, "arch", 1.0, 1.0);
+            p.levels[0].elements.back().along = 2.0; p.levels[0].elements.back().width = 1.0;
+            const Mesh f = elementMesh(p, 0, p.levels[0].elements[0], MeshOptions{});
+            const Mesh q = elementMesh(p, 0, p.levels[0].elements[0], asPieces);
+            CHECK(q.parts.empty(), "plaster on brick as pieces: no faces");
+            for (const char* id : { "plaster", "brick" })
+                CHECK(near(pieceVolumeAbs(q, id), partVolume(f, id), 1e-6), (std::string("as pieces: same ") + id).c_str());
+            CHECK(pieceVolumeAbs(q, "mortar") > 0.0, "as pieces: the mortar core is there");
+            // The file next to the .glb: written with the pieces' materials in the .glb, removed when there are none.
+            const std::filesystem::path dir = std::filesystem::temp_directory_path() / "haruka_plan_pieces";
+            std::filesystem::create_directories(dir);
+            const std::string glb = (dir / "wall.lod0.glb").string();
+            std::string err;
+            CHECK(writeGlbFile(glb, { q }, {}, &err) && std::filesystem::exists(glb + ".pieces"), "the .glb gets its .pieces");
+            std::ifstream in(glb + ".pieces", std::ios::binary);
+            std::vector<uint8_t> b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            uint32_t nm = 0, np = 0;
+            if (b.size() > 12) std::memcpy(&nm, b.data() + 8, 4);
+            if (b.size() > 16 + nm * 8) std::memcpy(&np, b.data() + 12 + nm * 8, 4);
+            std::vector<uint8_t> g; std::ifstream gin(glb, std::ios::binary);
+            g.assign(std::istreambuf_iterator<char>(gin), std::istreambuf_iterator<char>());
+            std::string js; std::vector<uint8_t> bin;
+            const bool ok = readGlb(g, js, bin);
+            const size_t glbMats = ok ? nlohmann::json::parse(js).value("materials", nlohmann::json::array()).size() : 0;
+            bool idxOk = nm == 3;
+            for (uint32_t i = 0; idxOk && i < nm; ++i) { int32_t gi; std::memcpy(&gi, b.data() + 12 + i * 8, 4); idxOk = gi >= 0 && (size_t)gi < glbMats; }
+            CHECK(std::memcmp(b.data(), "HKPIECE1", 8) == 0 && np == q.pieces.size() && idxOk,
+                  "the .pieces: every piece, its 3 materials in the .glb");
+            CHECK(writeGlbFile(glb, { f }, {}, &err) && !std::filesystem::exists(glb + ".pieces"), "a .glb without pieces removes an old .pieces");
+            std::filesystem::remove_all(dir);
+        }
+    }
+    {
+        // The unit is kept in the file.
+        Plan p = planWith(0.012, "");
+        Plan q;
+        CHECK(fromJson(toJson(p), q), "laid: reload");
+        const Material* s = q.material("stone");
+        CHECK(s && near(s->unit.len, 1.0) && near(s->unit.height, 0.5) && near(s->unit.joint, 0.012) && s->unit.bond, "unit round trip");
+        const Material* pl = q.material("plaster");
+        CHECK(pl && !pl->unit.laid() && pl->core == "brick", "plaster: not laid, brick behind (core kept)");
+    }
+}
+
+// The 3D view's data and camera (no GPU here: the buffer, the batches, where the camera puts things).
+static void testView3D() {
+    std::printf("3D view data\n");
+    Plan p = solidPlan();
+    p.levels[0].height = 3.0;
+    Element w; w.id = p.newId(); w.kind = Kind::Line; w.thickness = 0.2; w.material = "brick"; w.material2 = "plaster";
+    w.pts = { { 1000, 2000 }, { 1004, 2000 } };   // far from 0,0: the origin keeps floats precise
+    p.levels[0].elements.push_back(w);
+    MeshOptions mo; mo.planKey = "p";
+    const Mesh m = planMesh(p, mo);
+    const View3DData d = view3DData(m);
+    CHECK(d.triangles() == m.triangles() && d.batches.size() == 2, "one buffer, a batch per material");
+    CHECK(near(d.origin.x, 1002.0) && near(d.origin.y, 2000.0) && near(d.origin.z, 1.5), "origin at the centre of the bounds");
+    CHECK(near(d.hi.x, 2.0) && near(d.lo.z, -1.5), "bounds relative to the origin");
+    bool brick = false;
+    for (const auto& b : d.batches) if (b.color == 0xA0523C) brick = true;
+    CHECK(brick, "the batch keeps the material's colour");
+    uint32_t total = 0;
+    for (const auto& b : d.batches) total += b.count;
+    CHECK(total == d.indices.size(), "batches cover the indices");
+    CHECK(view3DData(Mesh{}).empty(), "nothing to show");
+
+    // Camera: the target lands in the middle of the image; fit puts the whole box in view.
+    OrbitCamera cam;
+    cam.fit(d.lo, d.hi);
+    float vp[16];
+    cam.viewProj(16.0 / 9.0, vp);
+    auto project = [&](const Vec3& q, double& x, double& y, double& z) {
+        const double c[4] = { q.x, q.y, q.z, 1.0 };
+        double o[4] = {};
+        for (int r = 0; r < 4; ++r) for (int k = 0; k < 4; ++k) o[r] += vp[k * 4 + r] * c[k];
+        x = o[0] / o[3]; y = o[1] / o[3]; z = o[2] / o[3];
+        return o[3] > 0.0;
+    };
+    double x, y, z;
+    CHECK(project(cam.target, x, y, z) && near(x, 0.0, 1e-5) && near(y, 0.0, 1e-5) && z > -1.0 && z < 1.0, "target at the centre, inside the depth range");
+    bool inside = true;
+    for (double cx : { d.lo.x, d.hi.x }) for (double cy : { d.lo.y, d.hi.y }) for (double cz : { d.lo.z, d.hi.z })
+        if (!project({ cx, cy, cz }, x, y, z) || std::abs(x) > 1.0 || std::abs(y) > 1.0) inside = false;
+    CHECK(inside, "fit: every corner of the box in view");
+    {   // A tall image (narrow): still every corner inside.
+        OrbitCamera tall;
+        tall.fit(d.lo, d.hi, 0.5);
+        tall.viewProj(0.5, vp);
+        bool in = true;
+        for (double cx : { d.lo.x, d.hi.x }) for (double cy : { d.lo.y, d.hi.y }) for (double cz : { d.lo.z, d.hi.z })
+            if (!project({ cx, cy, cz }, x, y, z) || std::abs(x) > 1.0 || std::abs(y) > 1.0) in = false;
+        CHECK(in, "fit in a tall view: every corner in view");
+        cam.viewProj(16.0 / 9.0, vp);
+    }
+    // z up: a point above the target is higher in the image.
+    double y2;
+    project({ cam.target.x, cam.target.y, cam.target.z + 1.0 }, x, y2, z);
+    CHECK(y2 > 0.0, "up is up");
+    const double before = cam.distance;
+    cam.zoom(1.0);
+    CHECK(cam.distance < before, "zoom in: closer");
+    cam.orbit(0.0, 500.0);
+    CHECK(cam.pitch <= 89.0, "pitch kept below the pole");
+    const Vec3 t0 = cam.target;
+    cam.pan(100.0, 0.0, 800.0);
+    CHECK(std::abs(cam.target.x - t0.x) + std::abs(cam.target.y - t0.y) > 0.0 && near(cam.target.z, t0.z, 1e-9), "pan sideways keeps the height (looking from the pole)");
+}
+
+
+// ── Wall junctions and stacked walls (plan_geometry: trimWallJunctions, clipStackedWalls) ─────────────────────────────
+static void testJunctions() {
+    std::printf("-- wall junctions\n");
+    auto overlap = [](const Element& a, const Element& b) {
+        const Band A = lineBand(a, {}), B = lineBand(b, {});
+        size_t n = 0; const double c = 0.01;
+        for (double y = -1.0; y < 9.0; y += c)
+            for (double x = -1.0; x < 11.0; x += c) {
+                const Vec2 q{ x + 0.5 * c, y + 0.5 * c };
+                bool ia = false, ib = false;
+                for (const Polygon& p : A.pieces) ia = ia || pointInPolygon(q, p);
+                if (!ia) continue;
+                for (const Polygon& p : B.pieces) ib = ib || pointInPolygon(q, p);
+                if (ib) ++n;
+            }
+        return (double)n * c * c;
+    };
+    {   // T: a partition from the outer wall's axis to the opposite axis, with a door on it.
+        Level L;
+        Element outer; outer.id = 1; outer.kind = Kind::Line; outer.closed = true; outer.thickness = 0.6;
+        outer.pts = { { 0, 0 }, { 10, 0 }, { 10, 8 }, { 0, 8 } };
+        Element part; part.id = 2; part.kind = Kind::Line; part.thickness = 0.2; part.pts = { { 5, 0 }, { 5, 8 } };
+        Element door; door.id = 3; door.kind = Kind::Opening; door.host = 2; door.along = 4.0; door.width = 1.0;
+        L.elements = { outer, part, door };
+        const double before = overlap(L.elements[0], L.elements[1]);
+        const int n = trimWallJunctions(L);
+        const Element& p2 = L.elements[1];
+        const double after = overlap(L.elements[0], p2);
+        std::printf("  T: overlap %.3f -> %.3f m2 · ends moved %d · partition (%.2f,%.2f)-(%.2f,%.2f) · door along %.2f\n",
+                    before, after, n, p2.pts[0].x, p2.pts[0].y, p2.pts[1].x, p2.pts[1].y, L.elements[2].along);
+        CHECK(before > 0.1 && after < 0.002, "T: the partition no longer overlaps the outer wall");
+        CHECK(near(p2.pts[0].y, 0.3, 1e-6) && near(p2.pts[1].y, 7.7, 1e-6), "T: it ends at the outer wall's inner faces");
+        CHECK(near(L.elements[2].along, 3.7, 1e-6), "T: the door stays where it was (its along follows the first point)");
+        CHECK(trimWallJunctions(L) == 0, "T: done twice, nothing more moves");
+    }
+    {   // L: two separate walls meeting at their ends.
+        Level L;
+        Element a; a.id = 1; a.kind = Kind::Line; a.thickness = 0.4; a.pts = { { 0, 0 }, { 5, 0 } };
+        Element b; b.id = 2; b.kind = Kind::Line; b.thickness = 0.2; b.pts = { { 0, 0 }, { 0, 4 } };
+        L.elements = { a, b };
+        const double before = overlap(L.elements[0], L.elements[1]);
+        trimWallJunctions(L);
+        const double after = overlap(L.elements[0], L.elements[1]);
+        // The outer corner is filled: a point there lies in the walls.
+        const Band A = lineBand(L.elements[0], {});
+        bool corner = false;
+        for (const Polygon& p : A.pieces) corner = corner || pointInPolygon({ -0.08, -0.15 }, p);
+        std::printf("  L: overlap %.3f -> %.3f m2 · thick wall from (%.2f,%.2f) · thin wall from (%.2f,%.2f)\n", before, after,
+                    L.elements[0].pts[0].x, L.elements[0].pts[0].y, L.elements[1].pts[0].x, L.elements[1].pts[0].y);
+        CHECK(before > 0.01 && after < 0.002, "L: the two walls no longer overlap");
+        CHECK(corner, "L: the outer corner is filled (the thick wall goes on to the thin one's outer face)");
+    }
+    {   // X: two partitions crossing; the thinner splits, the door past the crossing goes with its second part.
+        Plan p = defaultPlan();
+        Level& L = p.levels[0];
+        Element a; a.id = p.newId(); a.kind = Kind::Line; a.thickness = 0.4; a.pts = { { 0, 4 }, { 10, 4 } };
+        Element b; b.id = p.newId(); b.kind = Kind::Line; b.thickness = 0.2; b.pts = { { 5, 0 }, { 5, 8 } };
+        Element door; door.id = p.newId(); door.kind = Kind::Opening; door.host = b.id; door.along = 6.0; door.width = 1.0;
+        L.elements = { a, b, door };
+        const double before = overlap(L.elements[0], L.elements[1]);
+        const int n = splitWallCrossings(p, L);
+        double after = 0.0; const Element* second = nullptr;
+        for (const Element& e : L.elements) if (e.kind == Kind::Line && e.id != a.id) { after += overlap(L.elements[0], e); if (e.id != b.id) second = &e; }
+        const Element* d = p.find(door.id);
+        std::printf("  X: overlap %.3f -> %.3f m2 · %d split · first (%.2f..%.2f) · second (%.2f..%.2f) · door on #%u at %.2f\n", before, after, n,
+                    p.find(b.id)->pts.front().y, p.find(b.id)->pts.back().y, second ? second->pts.front().y : -1.0, second ? second->pts.back().y : -1.0,
+                    d ? d->host : 0u, d ? d->along : -1.0);
+        CHECK(n == 1 && before > 0.05 && after < 0.002, "X: the thinner wall is split and nothing overlaps");
+        CHECK(second && near(p.find(b.id)->pts.back().y, 3.8, 1e-6) && near(second->pts.front().y, 4.2, 1e-6), "X: each part ends at the other wall's face");
+        CHECK(d && second && d->host == second->id && near(d->along, 6.0 - 4.2, 1e-6), "X: the door past the crossing keeps its place on the second part");
+        CHECK(splitWallCrossings(p, L) == 0, "X: done twice, nothing more splits");
+    }
+    {   // Buried: a partition drawn along the outer wall's axis, and a railing inside a double-height wall.
+        Plan p = defaultPlan(); p.levels[0].height = 4.0;
+        Element outer; outer.id = p.newId(); outer.kind = Kind::Line; outer.closed = true; outer.thickness = 1.0; outer.height = 9.0;
+        outer.pts = { { 0, 0 }, { 30, 0 }, { 30, 30 }, { 0, 30 } };
+        Element along; along.id = p.newId(); along.kind = Kind::Line; along.thickness = 0.25; along.height = 4.0; along.pts = { { 30, 0 }, { 30, 12 } };
+        Element inner; inner.id = p.newId(); inner.kind = Kind::Line; inner.thickness = 0.25; inner.height = 4.0; inner.pts = { { 10, 0.5 }, { 10, 12 } };
+        p.levels[0].elements = { outer, along, inner };
+        Level up; up.elevation = 4.0; up.height = 4.0;
+        Element rail; rail.id = p.newId(); rail.kind = Kind::Line; rail.thickness = 0.2; rail.height = 1.0; rail.pts = { { 0.1, 5 }, { 0.1, 20 } };
+        up.elements = { rail };
+        p.levels.push_back(up);
+        const int n = removeBuriedWalls(p);
+        CHECK(n == 2 && !p.find(along.id) && !p.find(rail.id), "buried: the partition along the outer wall and the railing inside it go");
+        CHECK(p.find(inner.id) && p.find(outer.id), "buried: a partition that only touches the wall stays");
+    }
+    {   // Stacked: the ground floor's 8 m outer wall and the upper floor's own outer wall.
+        Plan p = defaultPlan();
+        p.levels[0].height = 4.0;
+        Element w; w.id = p.newId(); w.kind = Kind::Line; w.closed = true; w.thickness = 0.6; w.height = 8.0;
+        w.pts = { { 0, 0 }, { 10, 0 }, { 10, 8 }, { 0, 8 } };
+        p.levels[0].elements.push_back(w);
+        Element door; door.id = p.newId(); door.kind = Kind::Opening; door.host = w.id; door.along = 5; door.width = 1.2; door.height = 2.4;
+        Element win; win.id = p.newId(); win.kind = Kind::Opening; win.host = w.id; win.along = 15; win.width = 1.0; win.base = 5.0; win.height = 1.2;
+        p.levels[0].elements.push_back(door); p.levels[0].elements.push_back(win);
+        Level up; up.name = "Upper floor"; up.elevation = 4.0; up.height = 3.5;
+        Element w2 = w; w2.id = p.newId(); w2.height = 3.5;
+        up.elements.push_back(w2);
+        Element rail; rail.id = p.newId(); rail.kind = Kind::Line; rail.thickness = 0.15; rail.height = 1.0; rail.pts = { { 3, 3 }, { 6, 3 } };
+        up.elements.push_back(rail);
+        p.levels.push_back(up);
+        std::vector<std::string> notes;
+        const int n = clipStackedWalls(p, &notes);
+        const Element* g = p.find(w.id); const Element* wm = p.find(win.id);
+        std::printf("  stacked: %d cut · ground wall %.1f m · window on #%u at %.1f m (level %d)\n", n, g ? g->height : -1.0,
+                    wm ? wm->host : 0u, wm ? wm->base : -1.0, p.levelOf(win.id));
+        CHECK(n == 1 && g && near(g->height, 4.0), "stacked: the ground wall stops at the upper floor");
+        CHECK(wm && wm->host == w2.id && near(wm->base, 1.0) && p.levelOf(win.id) == 1, "stacked: the upper window moves to the upper wall, same place");
+        CHECK(p.find(door.id) && p.find(door.id)->host == w.id, "stacked: the door stays below");
+        CHECK(clipStackedWalls(p) == 0, "stacked: done twice, nothing more is cut");
+        // A double-height hall: only a railing above: not a second wall, nothing is cut.
+        Plan q = defaultPlan(); q.levels[0].height = 4.0;
+        Element hw = w; hw.id = q.newId(); q.levels[0].elements.push_back(hw);
+        Level u2; u2.elevation = 4.0; u2.height = 3.5;
+        Element r2 = rail; r2.id = q.newId(); r2.pts = { { 0, 2 }, { 0, 6 } }; u2.elements.push_back(r2);
+        q.levels.push_back(u2);
+        CHECK(clipStackedWalls(q) == 0, "stacked: a railing on a double-height wall does not cut it");
+    }
+}
+
+// ── THE REAL PLANS (Survival's Vaeloth): what Andoni sees in the editor and in the game (12-12) ─────────────────────
+// "objetos de las casas como paredes, techos, etc. que se sobreponen, y eso lo he visto también en los planos; la
+// pared no se corta antes de ponerse; hay paredes que faltan; mesas, sillas, bancos, el escenario". Measured on the
+// plans themselves, in 2D (the bands the editor draws) and in 3D (the same bands with their heights and levels, which
+// is what the game builds). `HARUKA_PLANS_DIR` = the folder (default: ../Survival/docs/mundo/vaeloth from the repo).
+namespace realplans {
+struct Wall { const Element* e; int level; double z0, z1; Band band; Vec2 lo, hi; };
+static void bbox(const std::vector<Polygon>& ps, Vec2& lo, Vec2& hi) {
+    lo = { 1e30, 1e30 }; hi = { -1e30, -1e30 };
+    for (const Polygon& p : ps) for (const Vec2& v : p) {
+        lo.x = std::min(lo.x, v.x); lo.y = std::min(lo.y, v.y); hi.x = std::max(hi.x, v.x); hi.y = std::max(hi.y, v.y);
+    }
+}
+static bool inBand(const Band& b, const Vec2& p) {
+    for (const Polygon& poly : b.pieces) if (pointInPolygon(p, poly)) return true;
+    return false;
+}
+/// Overlap area of two bands (m²), sampled on a `cell` grid over their common box.
+static double overlapArea(const Wall& a, const Wall& b, double cell) {
+    const double x0 = std::max(a.lo.x, b.lo.x), y0 = std::max(a.lo.y, b.lo.y), x1 = std::min(a.hi.x, b.hi.x), y1 = std::min(a.hi.y, b.hi.y);
+    if (x1 <= x0 || y1 <= y0) return 0.0;
+    size_t n = 0;
+    for (double y = y0 + 0.5 * cell; y < y1; y += cell)
+        for (double x = x0 + 0.5 * cell; x < x1; x += cell)
+            if (inBand(a.band, { x, y }) && inBand(b.band, { x, y })) ++n;
+    return (double)n * cell * cell;
+}
+static std::string label(const Element& e) { return e.name.empty() ? "#" + std::to_string(e.id) : e.name + " #" + std::to_string(e.id); }
+} // namespace realplans
+
+static void testRealPlans() {
+    using namespace realplans;
+    std::string dir;
+    if (const char* d = std::getenv("HARUKA_PLANS_DIR")) dir = d;
+    else for (const char* c : { "../Survival/docs/mundo/vaeloth", "../../Survival/docs/mundo/vaeloth", "../../../Survival/docs/mundo/vaeloth" })
+        if (std::filesystem::exists(c)) { dir = c; break; }
+    if (dir.empty() || !std::filesystem::exists(dir)) { std::printf("  (real plans: no folder; HARUKA_PLANS_DIR)\n"); return; }
+    std::printf("-- the real plans (%s)\n", dir.c_str());
+    auto load = [](const std::string& path, Plan& p) {
+        std::ifstream f(path); std::string txt((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return fromJson(txt, p);
+    };
+    int wallPairs2D = 0, wallPairs3D = 0, notCut = 0, roomsNoFurniture = 0, roomsNoCeiling = 0, roomsBackCeiling = 0; double uncoveredM = 0.0;
+    std::vector<std::string> files;
+    for (const auto& de : std::filesystem::directory_iterator(dir))
+        if (de.path().extension() == ".plan") files.push_back(de.path().string());
+    std::sort(files.begin(), files.end());
+    for (const std::string& path : files) {
+        Plan p;
+        if (!load(path, p)) { std::printf("  %s: does not read\n", path.c_str()); continue; }
+        const std::string name = std::filesystem::path(path).stem().string();
+        if (p.roof.empty()) continue;   // the island, the capital: maps, not buildings (the capital is measured below)
+        // The walls of every plan level, with their absolute heights (what the 3D builds).
+        std::vector<Wall> walls;
+        for (int li = 0; li < (int)p.levels.size(); ++li) {
+            const Level& L = p.levels[li];
+            if (L.isView()) continue;
+            for (const Element& e : L.elements) {
+                if (e.kind != Kind::Line || e.thickness <= 0.0 || e.pts.size() < 2) continue;
+                std::vector<const Element*> ops;
+                for (const Element& o : L.elements) if (o.kind == Kind::Opening && o.host == e.id) ops.push_back(&o);
+                Wall w{ &e, li, L.elevation + e.base, L.elevation + e.base + (e.height > 0.0 ? e.height : L.height), lineBand(e, ops), {}, {} };
+                bbox(w.band.pieces, w.lo, w.hi);
+                walls.push_back(std::move(w));
+            }
+        }
+        // (1) WALLS ON TOP OF WALLS. 2D: two walls of the same level whose bands overlap (more than a mitre's rounding).
+        // 3D: any two walls (any levels) whose bands overlap AND whose heights overlap: two solids in the same place.
+        int p2 = 0, p3 = 0, nc = 0; double worst = 0.0; std::string worstTxt;
+        for (size_t i = 0; i < walls.size(); ++i)
+            for (size_t j = i + 1; j < walls.size(); ++j) {
+                const Wall &a = walls[i], &b = walls[j];
+                const double zOv = std::min(a.z1, b.z1) - std::max(a.z0, b.z0);
+                if (a.level != b.level && zOv <= 0.01) continue;
+                // 0.05 m2: below it is the WEDGE of an oblique junction (a wall's end is square to its own axis and
+                // cannot sit flush on a face at an angle: a 1.4 m row meeting a diagonal aisle leaves ~0.02 m2), not
+                // two walls in one place.
+                const double A = overlapArea(a, b, 0.025);
+                if (A < 0.05) continue;
+                if (a.level == b.level) ++p2;
+                if (zOv > 0.01) ++p3;
+                // NOT CUT: one wall ends INSIDE the other's band (a T or an L met at the axis instead of at the face).
+                auto endsIn = [](const Wall& w, const Wall& host) {
+                    const Element& e = *w.e;
+                    return !e.closed && (inBand(host.band, e.pts.front()) || inBand(host.band, e.pts.back()));
+                };
+                if (a.level == b.level && (endsIn(a, b) || endsIn(b, a))) ++nc;
+                if (std::getenv("HARUKA_PLANS_VERBOSE"))
+                    std::printf("      %s: %s L%d [%.1f-%.1f] th %.2f %s / %s L%d [%.1f-%.1f] th %.2f %s: %.2f m2%s\n", name.c_str(),
+                                label(*a.e).c_str(), a.level, a.z0, a.z1, a.e->thickness, a.e->closed ? "closed" : "open",
+                                label(*b.e).c_str(), b.level, b.z0, b.z1, b.e->thickness, b.e->closed ? "closed" : "open", A,
+                                (a.level == b.level && (endsIn(a, b) || endsIn(b, a))) ? " (end inside)" : "");
+                const double vol = A * std::max(zOv, 0.0);
+                if (vol > worst) {
+                    worst = vol;
+                    char buf[256];
+                    std::snprintf(buf, sizeof buf, "%s (level %d) / %s (level %d): %.2f m2 x %.1f m", label(*a.e).c_str(), a.level,
+                                  label(*b.e).c_str(), b.level, A, zOv);
+                    worstTxt = buf;
+                }
+            }
+        // (2) ROOMS WITHOUT WALLS: the edges of each room (an outline with a material) that no wall of its level covers
+        // (the wall's band before its openings: a door is a wall with a hole). A courtyard (data roof = open) too:
+        // something closes it.
+        double unc = 0.0; int rooms = 0, empty = 0; std::string emptyTxt;
+        for (int li = 0; li < (int)p.levels.size(); ++li) {
+            const Level& L = p.levels[li];
+            if (L.isView()) continue;
+            std::vector<Band> solid;
+            for (const Element& e : L.elements) if (e.kind == Kind::Line && e.thickness > 0.0 && e.pts.size() >= 2) solid.push_back(lineBand(e, {}));
+            for (const Element& r : L.elements) {
+                if (r.kind != Kind::Outline || r.material.empty() || r.pts.size() < 3) continue;
+                ++rooms;
+                for (size_t k = 0; k < r.pts.size(); ++k) {
+                    const Vec2 a = r.pts[k], b = r.pts[(k + 1) % r.pts.size()];
+                    const double len = std::hypot(b.x - a.x, b.y - a.y);
+                    const int n = std::max(1, (int)(len / 0.25));
+                    for (int s = 0; s < n; ++s) {
+                        const double t = (s + 0.5) / n;
+                        const Vec2 q{ a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t };
+                        // A room drawn to the wall's FACE puts its edge exactly on the band's border: 5 cm either way.
+                        const Vec2 nrm{ -(b.y - a.y) / std::max(len, 1e-9), (b.x - a.x) / std::max(len, 1e-9) };
+                        bool cov = false;
+                        for (const Band& bd : solid)
+                            if (inBand(bd, q) || inBand(bd, { q.x + 0.05 * nrm.x, q.y + 0.05 * nrm.y }) || inBand(bd, { q.x - 0.05 * nrm.x, q.y - 0.05 * nrm.y })) { cov = true; break; }
+                        if (!cov) unc += len / n;
+                    }
+                }
+                // (3) FURNITURE: a room of more than 6 m² with nothing placed in it (a point or a reference inside).
+                if (std::abs(polygonArea(r.pts)) > 6.0) {
+                    bool any = false;
+                    for (const Element& o : L.elements)
+                        if ((o.kind == Kind::Point || o.kind == Kind::Ref) && !o.pts.empty() && pointInPolygon(o.pts[0], r.pts)) { any = true; break; }
+                    if (!any) { ++empty; if (emptyTxt.size() < 120) emptyTxt += (emptyTxt.empty() ? "" : ", ") + label(r); }
+                }
+            }
+        }
+        // (5) THE CEILING SEEN FROM INSIDE. Andoni (12-12): "techos que falta". From 3x3 points of every room, 1.7 m over its
+        // floor, a vertical ray against the mesh the export builds: nothing above (not a courtyard, data roof = open) =
+        // NO CEILING; the first face above not facing DOWN = a ceiling the game does not draw from inside (models are
+        // drawn with back faces culled, ScenePass).
+        int noCeil = 0, backCeil = 0; std::string ceilTxt;
+        {
+            MeshOptions mo; mo.laid = false;
+            std::map<std::string, std::unique_ptr<Plan>> refCache;   // the referenced plans (domes, stairs...): as the export
+            mo.baseDir = std::filesystem::path(path).parent_path().string();
+            mo.planKey = path;
+            mo.resolver = [&](const std::string& a) -> const Plan* {
+                auto it = refCache.find(a);
+                if (it != refCache.end()) return it->second.get();
+                auto q = std::make_unique<Plan>();
+                if (!load(a, *q)) q.reset();
+                return (refCache[a] = std::move(q)).get();
+            };
+            const Mesh mesh = planMesh(p, mo);
+            for (int li = 0; li < (int)p.levels.size(); ++li) {
+                const Level& L = p.levels[li];
+                if (L.isView()) continue;
+                for (const Element& r : L.elements) {
+                    if (r.kind != Kind::Outline || r.material.empty() || r.pts.size() < 3 || r.height > 0.0) continue;
+                    if (auto it = r.data.find("roof"); it != r.data.end() && it->second == "open") continue;
+                    Vec2 lo{ 1e30, 1e30 }, hi{ -1e30, -1e30 };
+                    for (const Vec2& v : r.pts) { lo.x = std::min(lo.x, v.x); lo.y = std::min(lo.y, v.y); hi.x = std::max(hi.x, v.x); hi.y = std::max(hi.y, v.y); }
+                    const double z0 = L.elevation + r.base + 1.7;
+                    {   // under a COURTYARD (a void on a higher level not marked closed): open on purpose, not counted
+                        Vec2 at{};   // the point the roof rule tests (plan_mesh roomPoint): centre, else a fan triangle's
+                        for (const Vec2& v : r.pts) at += v;
+                        at = at / (double)r.pts.size();
+                        for (size_t i = 1; !pointInPolygon(at, r.pts) && i + 1 < r.pts.size(); ++i) {
+                            const Vec2 t = (r.pts[0] + r.pts[i] + r.pts[i + 1]) / 3.0;
+                            if (pointInPolygon(t, r.pts)) at = t;
+                        }
+                        bool court = false;
+                        for (const Level& U : p.levels) {
+                            if (U.isView() || U.elevation <= L.elevation) continue;
+                            for (const Element& o : U.elements) {
+                                if (o.kind != Kind::Outline || !o.material.empty() || o.height > 0.0 || o.pts.size() < 3 || !pointInPolygon(at, o.pts)) continue;
+                                auto it = o.data.find("roof");
+                                if (it == o.data.end() || it->second != "closed") court = true;
+                            }
+                        }
+                        if (court) continue;
+                    }
+                    // A sample inside (or touching) a wall would see the wall's own top: skip within half its thickness + 5 cm.
+                    auto inAWall = [&](const Vec2& q) {
+                        for (const Element& w : L.elements) {
+                            if (w.kind != Kind::Line || w.thickness <= 0.0 || w.pts.size() < 2) continue;
+                            const size_t ns = w.closed ? w.pts.size() : w.pts.size() - 1;
+                            for (size_t k = 0; k < ns; ++k) {
+                                const Vec2 a = w.pts[k], b = w.pts[(k + 1) % w.pts.size()];
+                                const double dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy;
+                                const double t = l2 > 0.0 ? std::clamp(((q.x - a.x) * dx + (q.y - a.y) * dy) / l2, 0.0, 1.0) : 0.0;
+                                if (std::hypot(q.x - a.x - t * dx, q.y - a.y - t * dy) <= 0.5 * w.thickness + 0.05) return true;
+                            }
+                        }
+                        return false;
+                    };
+                    bool sky = false, back = false;
+                    for (int gy = 0; gy < 3; ++gy) for (int gx = 0; gx < 3; ++gx) {
+                        const Vec2 q{ lo.x + (hi.x - lo.x) * (0.2 + 0.3 * gx), lo.y + (hi.y - lo.y) * (0.2 + 0.3 * gy) };
+                        if (!pointInPolygon(q, r.pts)) continue;
+                        if (inAWall(q)) continue;
+                        double best = 1e30, bestNz = 0.0; std::string bestKey;
+                        for (const MeshPart& part : mesh.parts)
+                            for (size_t t = 0; t + 2 < part.idx.size(); t += 3) {
+                                const Vec3 &A = part.pos[part.idx[t]], &B = part.pos[part.idx[t + 1]], &C = part.pos[part.idx[t + 2]];
+                                const double d = (B.x - A.x) * (C.y - A.y) - (B.y - A.y) * (C.x - A.x);   // 2D area: 0 = vertical face
+                                if (std::abs(d) < 1e-9) continue;
+                                const double u = ((B.x - q.x) * (C.y - q.y) - (B.y - q.y) * (C.x - q.x)) / d;
+                                const double v = ((C.x - q.x) * (A.y - q.y) - (C.y - q.y) * (A.x - q.x)) / d;
+                                const double w = 1.0 - u - v;
+                                if (u < -1e-9 || v < -1e-9 || w < -1e-9) continue;   // a point ON a diagonal counts (both halves)
+                                const double z = u * A.z + v * B.z + w * C.z;
+                                if (z <= z0 || z >= best) continue;
+                                best = z; bestNz = d; bestKey = part.key;   // winding seen from above: > 0 = the front faces UP
+                            }
+                        if (best >= 1e30) sky = true; else if (bestNz > 0.0) back = true;
+                        if (std::getenv("HARUKA_PLANS_VERBOSE") && (best >= 1e30 || bestNz > 0.0))
+                            std::printf("      %s %s at (%.1f, %.1f) z %.1f: %s %s z %.2f\n", name.c_str(), label(r).c_str(), q.x, q.y, z0,
+                                        best >= 1e30 ? "SKY" : "BACK", bestKey.c_str(), best >= 1e30 ? 0.0 : best);
+                    }
+                    if (sky) ++noCeil; else if (back) ++backCeil;
+                    if ((sky || back) && ceilTxt.size() < 160) ceilTxt += (ceilTxt.empty() ? "" : ", ") + label(r) + (sky ? " (sky)" : " (back)");
+                }
+            }
+        }
+        std::printf("  %-16s walls %3zu · overlapping pairs 2D %2d · 3D %2d (not cut at a junction %d) · worst %s · room edges without wall %.0f m · rooms %d, empty %d (%s)\n",
+                    name.c_str(), walls.size(), p2, p3, nc, worstTxt.empty() ? "-" : worstTxt.c_str(), unc, rooms, empty, emptyTxt.c_str());
+        std::printf("  %-16s ceilings: %d rooms see the sky, %d a face that does not face down (%s)\n", "", noCeil, backCeil, ceilTxt.c_str());
+        wallPairs2D += p2; wallPairs3D += p3; notCut += nc; uncoveredM += unc; roomsNoFurniture += empty;
+        roomsNoCeiling += noCeil; roomsBackCeiling += backCeil;
+    }
+    // (4) THE CAPITAL: buildings placed on top of each other (their footprints: the saved extent, turned and scaled).
+    int capOverlaps = 0, capRefs = 0; double capWorst = 0.0;
+    {
+        Plan cap;
+        if (load(dir + "/capital.plan", cap)) {
+            struct Fp { Vec2 c, ax, ay; double hx, hy; Vec2 lo, hi; };
+            std::vector<Fp> fps;
+            for (const Level& L : cap.levels)
+                for (const Element& e : L.elements) {
+                    if (e.kind != Kind::Ref || e.pts.empty()) continue;
+                    const double s = e.scale > 0.0 ? e.scale : 1.0, r = e.rotation * 3.14159265358979 / 180.0;
+                    Fp f;
+                    const Vec2 mid{ 0.5 * (e.extentLo.x + e.extentHi.x) * s, 0.5 * (e.extentLo.y + e.extentHi.y) * s };
+                    f.ax = { std::cos(r), std::sin(r) }; f.ay = { -std::sin(r), std::cos(r) };
+                    f.c = { e.pts[0].x + f.ax.x * mid.x + f.ay.x * mid.y, e.pts[0].y + f.ax.y * mid.x + f.ay.y * mid.y };
+                    f.hx = 0.5 * (e.extentHi.x - e.extentLo.x) * s; f.hy = 0.5 * (e.extentHi.y - e.extentLo.y) * s;
+                    const double ex = std::abs(f.ax.x) * f.hx + std::abs(f.ay.x) * f.hy, ey = std::abs(f.ax.y) * f.hx + std::abs(f.ay.y) * f.hy;
+                    f.lo = { f.c.x - ex, f.c.y - ey }; f.hi = { f.c.x + ex, f.c.y + ey };
+                    if (f.hx > 0.0 && f.hy > 0.0) fps.push_back(f);
+                }
+            capRefs = (int)fps.size();
+            auto inside = [](const Fp& f, const Vec2& q) {
+                const double dx = q.x - f.c.x, dy = q.y - f.c.y;
+                return std::abs(dx * f.ax.x + dy * f.ax.y) < f.hx && std::abs(dx * f.ay.x + dy * f.ay.y) < f.hy;
+            };
+            // Sweep by x (thousands of houses).
+            std::vector<size_t> ord(fps.size());
+            for (size_t i = 0; i < ord.size(); ++i) ord[i] = i;
+            std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return fps[a].lo.x < fps[b].lo.x; });
+            for (size_t ii = 0; ii < ord.size(); ++ii) {
+                const Fp& a = fps[ord[ii]];
+                for (size_t jj = ii + 1; jj < ord.size() && fps[ord[jj]].lo.x < a.hi.x; ++jj) {
+                    const Fp& b = fps[ord[jj]];
+                    if (b.lo.y >= a.hi.y || b.hi.y <= a.lo.y) continue;
+                    const double x0 = std::max(a.lo.x, b.lo.x), x1 = std::min(a.hi.x, b.hi.x), y0 = std::max(a.lo.y, b.lo.y), y1 = std::min(a.hi.y, b.hi.y);
+                    const double cell = 0.5; size_t n = 0;
+                    for (double y = y0 + 0.5 * cell; y < y1; y += cell)
+                        for (double x = x0 + 0.5 * cell; x < x1; x += cell)
+                            if (inside(a, { x, y }) && inside(b, { x, y })) ++n;
+                    const double A = (double)n * cell * cell;
+                    if (A > 1.0) { ++capOverlaps; capWorst = std::max(capWorst, A); }
+                }
+            }
+        }
+    }
+    std::printf("  CAPITAL: %d buildings placed · %d pairs on top of each other (> 1 m2, worst %.0f m2)\n", capRefs, capOverlaps, capWorst);
+    std::printf("  TOTAL: wall pairs overlapping 2D %d · 3D %d · not cut at a junction %d · room edges without wall %.0f m · rooms without furniture %d\n",
+                wallPairs2D, wallPairs3D, notCut, uncoveredM, roomsNoFurniture);
+    CHECK(wallPairs2D == 0, "real plans: no two walls of a level overlap in 2D");
+    CHECK(wallPairs3D == 0, "real plans: no two walls overlap in 3D (levels and heights included)");
+    CHECK(notCut == 0, "real plans: a wall that meets another ends at its face, not inside it");
+    CHECK(uncoveredM < 1.0, "real plans: every room is closed by walls (doors are holes in walls)");
+    CHECK(roomsNoFurniture == 0, "real plans: every room has its furniture");
+    CHECK(capOverlaps == 0, "the capital: no building placed on top of another");
+    std::printf("  CEILINGS: %d rooms see the sky · %d rooms see a ceiling face that does not face down\n", roomsNoCeiling, roomsBackCeiling);
+    CHECK(roomsNoCeiling == 0, "real plans: every room that is not a courtyard has something over it");
+    CHECK(roomsBackCeiling == 0, "real plans: the ceiling of every room faces DOWN (drawn from inside with back faces culled)");
+}
+
+
+// ── ROADS (13-12): the layout the plan draws and the game lays ──────────────────────────────────────────────────────
+static Plan roadPlan() {
+    Plan p;
+    p.materials = defaultMaterials();
+    Material flag; flag.id = "flagstone"; flag.name = "Flagstones"; flag.color = 0xB8AC94;
+    flag.unit.len = 3.0; flag.unit.height = 1.0; flag.unit.joint = 0.01;
+    Material sett; sett.id = "setts"; sett.name = "Setts"; sett.color = 0xA09888;
+    sett.unit.len = 0.6; sett.unit.height = 0.4; sett.unit.joint = 0.01;
+    p.materials.push_back(flag); p.materials.push_back(sett);
+    p.levels.resize(1);
+    return p;
+}
+
+static void testRoads() {
+    // 1) A ring road drawn as a 32-gon is a CIRCLE: every point at the inscribed radius, turns of at most 2°.
+    {
+        std::vector<Vec2> ring;
+        const double R = 490.0, kPi = 3.14159265358979323846;
+        for (int i = 0; i < 32; ++i) ring.push_back({ R * std::cos(2 * kPi * i / 32), R * std::sin(2 * kPi * i / 32) });
+        const std::vector<Vec2> ax = filletAxis(ring, true, 0.0, 2.0, 2.0);
+        const double Ri = R * std::cos(kPi / 32);
+        double worst = 0.0, worstTurn = 0.0, worstStep = 0.0;
+        for (size_t i = 0; i < ax.size(); ++i) {
+            worst = std::max(worst, std::abs(length(ax[i]) - Ri));
+            if (i + 2 < ax.size()) {
+                const Vec2 a = normalize(ax[i + 1] - ax[i]), b = normalize(ax[i + 2] - ax[i + 1]);
+                worstTurn = std::max(worstTurn, std::abs(std::atan2(cross(a, b), dot(a, b))) * 180.0 / kPi);
+            }
+            if (i + 1 < ax.size()) worstStep = std::max(worstStep, length(ax[i + 1] - ax[i]));
+        }
+        std::printf("  road ring: %zu points · off the circle %.3f m · turn %.2f° · step %.2f m\n", ax.size(), worst, worstTurn, worstStep);
+        CHECK(worst < 0.01, "a ring of straight runs becomes its circle (corners turned)");
+        CHECK(worstTurn <= 2.01 && worstStep <= 2.001, "the axis turns at most 2° and steps at most 2 m");
+        CHECK(length(ax.front() - ax.back()) < 1e-9, "a closed road ends where it starts");
+    }
+    // 2) A CROSSING: an avenue (18 m) and a street (12 m) across it, plus a street with a bend. The street's pieces are
+    //    cut by the avenue's band; no point of the ground lies under two stones; the bend opens no gap.
+    Plan p = roadPlan();
+    Element av; av.id = 1; av.kind = Kind::Line; av.pts = { { -60, 0 }, { 60, 0 } }; av.thickness = 18; av.material = "flagstone";
+    av.data["road"] = "principal"; av.data["edge"] = "setts";
+    Element st; st.id = 2; st.kind = Kind::Line; st.pts = { { 0, -50 }, { 0, 50 } }; st.thickness = 12; st.material = "flagstone";
+    st.data["road"] = "urbana"; st.data["edge"] = "setts";
+    Element bend; bend.id = 3; bend.kind = Kind::Line; bend.pts = { { 30, 20 }, { 30, 60 }, { 70, 60 } }; bend.thickness = 12;
+    bend.material = "flagstone"; bend.data["road"] = "urbana"; bend.data["radius"] = "20";
+    p.levels[0].elements = { st, av, bend };
+    const std::vector<RoadLayout> roads = layoutRoads(p, p.levels[0]);
+    CHECK(roads.size() == 3 && roads[0].id == 1, "roads laid widest first");
+    if (roads.size() != 3) return;
+    // The outlines of every STONE (not the bed) in plan coordinates.
+    struct Poly { std::vector<Vec2> pts; size_t road; Vec2 lo, hi; };
+    std::vector<Poly> stones;
+    size_t cut = 0, bed = 0;
+    for (size_t ri = 0; ri < roads.size(); ++ri)
+        for (const RoadPiece& pc : roads[ri].pieces) {
+            if (!pc.rect) ++cut;
+            if (pc.mat == 0) { ++bed; continue; }
+            Poly q; q.pts = roads[ri].outline(pc); q.road = ri;
+            q.lo = q.hi = q.pts[0];
+            for (const Vec2& v : q.pts) { q.lo.x = std::min(q.lo.x, v.x); q.lo.y = std::min(q.lo.y, v.y); q.hi.x = std::max(q.hi.x, v.x); q.hi.y = std::max(q.hi.y, v.y); }
+            stones.push_back(std::move(q));
+        }
+    std::printf("  roads: %zu stones · %zu bed pieces · %zu cut\n", stones.size(), bed, cut);
+    CHECK(cut > 0, "the street's pieces are cut at the avenue");
+    // The street's stones never enter the avenue's band (beyond a centimetre).
+    bool inside = false;
+    for (const Poly& q : stones)
+        if (roads[q.road].id == 2)
+            for (const Vec2& v : q.pts) if (std::abs(v.y) < 9.0 - 0.01 && std::abs(v.x) < 60.0) inside = true;
+    CHECK(!inside, "no stone of the street lies in the avenue");
+    // Sample the ground: under at most one stone anywhere; the bend's band is covered (stones + joints) with no gap.
+    auto contains = [](const std::vector<Vec2>& poly, const Vec2& v) {
+        bool in = false;
+        for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+            if (((poly[i].y > v.y) != (poly[j].y > v.y)) && (v.x < (poly[j].x - poly[i].x) * (v.y - poly[i].y) / (poly[j].y - poly[i].y) + poly[i].x)) in = !in;
+        return in;
+    };
+    int twice = 0, samples = 0, bendCovered = 0, bendSamples = 0;
+    for (double x = -59.73; x < 75; x += 0.37)
+        for (double y = -49.71; y < 65; y += 0.41) {
+            const Vec2 v{ x, y };
+            int n = 0;
+            for (const Poly& q : stones)
+                if (v.x >= q.lo.x && v.x <= q.hi.x && v.y >= q.lo.y && v.y <= q.hi.y && contains(q.pts, v)) ++n;
+            ++samples;
+            if (n > 1) ++twice;
+            // Inside the bend's band (well inside: 1 m from its sides, away from its ends)?
+            const RoadLayout& b = roads[2];
+            double best = 1e9, sBest = 0;
+            for (size_t i = 0; i + 1 < b.axis.size(); ++i) {
+                double t = 0; const double d = distToSegment(v, b.axis[i], b.axis[i + 1], &t);
+                if (d < best) { best = d; sBest = b.S[i] + t * (b.S[i + 1] - b.S[i]); }
+            }
+            if (best < 0.5 * b.width - 1.0 && sBest > 1.0 && sBest < b.length() - 1.0) { ++bendSamples; if (n == 1) ++bendCovered; }
+        }
+    const double cover = bendSamples ? (double)bendCovered / bendSamples : 0.0;
+    std::printf("  roads: %d of %d samples under two stones · bend covered %.1f %% (%d samples)\n", twice, samples, 100.0 * cover, bendSamples);
+    CHECK(twice == 0, "no two stones overlap (curves, crossings)");
+    CHECK(bendSamples > 500 && cover > 0.97, "the bend is paved without gaps (only the joints show)");
+    // 3) The file the game reads.
+    const std::string f = (std::filesystem::temp_directory_path() / "haruka_road_test.hpp").string();
+    CHECK(writeRoadPieces(roads[1], 1.0, f), "the road's pieces are written");
+    const auto sz = std::filesystem::file_size(f);
+    size_t want = 20 + 4 * roads[1].S.size() + 24 * roads[1].mats.size();
+    for (const RoadPiece& pc : roads[1].pieces) want += 4 + (pc.rect ? 16 : 8 * pc.poly.size());
+    CHECK(sz == want, "path-pieces file: header, path, materials, pieces");
+    std::filesystem::remove(f);
 }
 
 int main(int argc, char** argv) {
@@ -1607,7 +2808,14 @@ int main(int argc, char** argv) {
     testElevation();
     testElevationTextures(argc > 1 ? argv[1] : nullptr);
     testRoofs();
+    testFloors();
+    testLaidWalls();
+    testView3D();
     testGameExport(argc > 1 ? argv[1] : nullptr);
+    testJunctions();
+    testRealPlans();
+    testRealFloors();
+    testRoads();
     std::printf("== %d OK · %d FAILED ==\n", g_ok, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -1,4 +1,5 @@
 #include "plans/plan_geometry.h"
+#include "plans/plan_roads.h"
 
 #include <algorithm>
 #include <cmath>
@@ -106,13 +107,18 @@ PathPoint pointAlong(const std::vector<Vec2>& pts, bool closed, double s) {
 // ── Bandas ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 Band lineBand(const Element& line, const std::vector<const Element*>& openings) {
+    const double h = 0.5 * line.thickness;
+    if (h <= 0.0) return Band{};
+    return bandBetween(line, openings, -h, h);
+}
+
+Band bandBetween(const Element& line, const std::vector<const Element*>& openings, double oRight, double oLeft) {
     Band band;
     const std::vector<Vec2>& P = line.pts;
     const size_t n = P.size();
     const bool closed = line.closed && n >= 3;
     const int m = segCount(n, closed);
-    const double h = 0.5 * line.thickness;
-    if (m == 0 || h <= 0.0) return band;
+    if (m == 0 || oLeft - oRight <= 0.0) return band;
 
     // Las esquinas: cada vértice da un punto a la izquierda y otro a la derecha, a inglete.
     std::vector<Vec2> L(n), R(n);
@@ -126,11 +132,11 @@ Band lineBand(const Element& line, const std::vector<const Element*>& openings) 
             if (length(mdir) < 1e-9) mdir = n0;   // vuelta atrás: sin inglete
             mdir = normalize(mdir);
             double c = dot(mdir, n0);
-            const double len = h / std::max(c, 0.25);   // tope del inglete: 4 grosores (un pico muy agudo se corta)
-            L[i] = P[i] + mdir * len; R[i] = P[i] - mdir * len;
+            const double k = std::max(c, 0.25);   // tope del inglete: 4 grosores (un pico muy agudo se corta)
+            L[i] = P[i] + mdir * (oLeft / k); R[i] = P[i] + mdir * (oRight / k);
         } else {
             const Vec2 nn = perp(hasOut ? dOut : dIn);
-            L[i] = P[i] + nn * h; R[i] = P[i] - nn * h;
+            L[i] = P[i] + nn * oLeft; R[i] = P[i] + nn * oRight;
         }
     }
 
@@ -161,8 +167,8 @@ Band lineBand(const Element& line, const std::vector<const Element*>& openings) 
         // Un punto de cada cara a la fracción `f` del eje: en los extremos del tramo, el del inglete; dentro, el perpendicular al
         // eje (las caras son paralelas a él) — interpolar entre los dos ingletes dejaba las jambas torcidas.
         const Vec2 nrm = perp(normalize(P[b] - P[a]));
-        auto onL = [&](double f) { return f <= 1e-9 ? L[a] : f >= 1.0 - 1e-9 ? L[b] : lerp(P[a], P[b], f) + nrm * h; };
-        auto onR = [&](double f) { return f <= 1e-9 ? R[a] : f >= 1.0 - 1e-9 ? R[b] : lerp(P[a], P[b], f) - nrm * h; };
+        auto onL = [&](double f) { return f <= 1e-9 ? L[a] : f >= 1.0 - 1e-9 ? L[b] : lerp(P[a], P[b], f) + nrm * oLeft; };
+        auto onR = [&](double f) { return f <= 1e-9 ? R[a] : f >= 1.0 - 1e-9 ? R[b] : lerp(P[a], P[b], f) + nrm * oRight; };
         for (const auto& sp : solid) {
             if (sp.second - sp.first < 1e-9) continue;
             const Vec2 la = onL(sp.first), lb = onL(sp.second);
@@ -672,6 +678,317 @@ void mirrorElement(Element& e, const Vec2& c, bool vertical) {
     if (e.kind == Kind::Point) e.rotation = vertical ? 180.0 - e.rotation : -e.rotation;
     // Un contorno queda del revés (horario): da igual para el área (se toma en valor absoluto) y para el dibujo.
     if (e.kind == Kind::Dimension) e.offset = -e.offset;   // la cota sigue al mismo lado de lo que mide
+}
+
+// ── Junctions and stacked walls ─────────────────────────────────────────────────────────────────────────────────────
+namespace {
+double pathLength(const std::vector<Vec2>& P, bool closed) {
+    double L = 0.0;
+    const int m = segCount(P.size(), closed);
+    for (int i = 0; i < m; ++i) L += length(P[(size_t)(i + 1) % P.size()] - P[(size_t)i]);
+    return L;
+}
+bool isWall(const Element& e) { return e.kind == Kind::Line && e.thickness > 0.0 && e.pts.size() >= 2 && !isRoad(e); }   // a road is no wall
+bool wallClosed(const Element& e) { return e.closed && e.pts.size() >= 3; }
+/// Inside the wall's BODY: closer to its axis than half its thickness, and not past or at its ends.
+bool insideBody(const Element& h, const Vec2& p) {
+    double along = 0.0;
+    const double d = distToPolyline(p, h.pts, wallClosed(h), &along);
+    if (d >= 0.5 * h.thickness - 1e-6) return false;
+    if (wallClosed(h)) return true;
+    return along > 1e-6 && along < pathLength(h.pts, false) - 1e-6;
+}
+/// The open end of `e` (0 first, 1 last) and its outward direction.
+Vec2 endPoint(const Element& e, int k) { return k == 0 ? e.pts.front() : e.pts.back(); }
+Vec2 endDir(const Element& e, int k) {
+    const size_t n = e.pts.size();
+    return k == 0 ? normalize(e.pts[0] - e.pts[1]) : normalize(e.pts[n - 1] - e.pts[n - 2]);
+}
+double endSegLength(const Element& e, int k) {
+    const size_t n = e.pts.size();
+    return k == 0 ? length(e.pts[1] - e.pts[0]) : length(e.pts[n - 1] - e.pts[n - 2]);
+}
+/// Moves an end OUTWARD by `ds` (negative: back). The first point moving shifts the openings hosted by `e`.
+void moveEnd(Level& L, Element& e, int k, double ds) {
+    const Vec2 d = endDir(e, k);
+    if (k == 0) {
+        e.pts.front() = e.pts.front() + d * ds;
+        for (Element& o : L.elements) if (o.kind == Kind::Opening && o.host == e.id) o.along += ds;
+    } else {
+        e.pts.back() = e.pts.back() + d * ds;
+    }
+}
+} // namespace
+
+int trimWallJunctions(Level& L, uint32_t onlyId) {
+    int moved = 0;
+    std::vector<std::pair<uint32_t, int>> done;   // ends already settled (an L moves two at once)
+    auto isDone = [&](uint32_t id, int k) { return std::find(done.begin(), done.end(), std::make_pair(id, k)) != done.end(); };
+    for (size_t wi = 0; wi < L.elements.size(); ++wi) {
+        if (!isWall(L.elements[wi]) || wallClosed(L.elements[wi])) continue;
+        for (int k = 0; k < 2; ++k) {
+            Element& w = L.elements[wi];
+            if (isDone(w.id, k)) continue;
+            const Vec2 E = endPoint(w, k), d = endDir(w, k);
+            for (size_t hi = 0; hi < L.elements.size(); ++hi) {
+                if (hi == wi || !isWall(L.elements[hi])) continue;
+                Element& h = L.elements[hi];
+                if (onlyId && w.id != onlyId && h.id != onlyId) continue;
+                if (insideBody(h, E)) {
+                    // T: back along the end segment to where it leaves the other wall's body (its face).
+                    // The FIRST exit from the other wall's body going back from the end (the far end of the segment
+                    // may lie inside some other part of that same wall: a partition from one outer face to the other).
+                    const double segL = endSegLength(w, k), step = std::max(0.1 * h.thickness, 1e-3);
+                    double lo = 0.0, hiS = -1.0;
+                    for (double sx = step; sx < segL; sx += step) {
+                        if (!insideBody(h, E - d * sx)) { hiS = sx; break; }
+                        lo = sx;
+                    }
+                    if (hiS < 0.0) break;                                // the whole segment is inside: leave it
+                    for (int it = 0; it < 50; ++it) {
+                        const double m = 0.5 * (lo + hiS);
+                        if (insideBody(h, E - d * m)) lo = m; else hiS = m;
+                    }
+                    if (hiS > 1e-4) { moveEnd(L, w, k, -hiS); ++moved; }
+                    done.push_back({ w.id, k });
+                    break;
+                }
+                if (wallClosed(h)) continue;
+                int hk = -1;
+                if (length(endPoint(h, 0) - E) < 1e-3) hk = 0; else if (length(endPoint(h, 1) - E) < 1e-3) hk = 1;
+                if (hk < 0 || isDone(h.id, hk)) continue;
+                const Vec2 dh = endDir(h, hk);
+                if (std::abs(dot(d, dh)) > 0.99) continue;          // in line: they only touch, nothing overlaps
+                // L: the thicker (equal: the older) goes on to the other's outer face, the other stops at its inner face.
+                // The face along an end's own direction lies at half the OTHER's thickness over the sine of the angle.
+                const double sn = std::max(std::sqrt(std::max(0.0, 1.0 - dot(d, dh) * dot(d, dh))), 0.25);
+                const bool wGoes = w.thickness > h.thickness + 1e-9 || (std::abs(w.thickness - h.thickness) <= 1e-9 && w.id < h.id);
+                Element& go = wGoes ? w : h; Element& stop = wGoes ? h : w;
+                const int kGo = wGoes ? k : hk, kStop = wGoes ? hk : k;
+                const double ext = 0.5 * stop.thickness / sn, cut = 0.5 * go.thickness / sn;
+                if (cut < endSegLength(stop, kStop) - 1e-3) {
+                    moveEnd(L, go, kGo, ext); moveEnd(L, stop, kStop, -cut); moved += 2;
+                }
+                done.push_back({ w.id, k }); done.push_back({ h.id, hk });
+                break;
+            }
+        }
+    }
+    return moved;
+}
+
+int clipStackedWalls(Plan& plan, std::vector<std::string>* notes) {
+    int cut = 0;
+    for (size_t li = 0; li < plan.levels.size(); ++li) {
+        Level& L = plan.levels[li];
+        if (L.isView()) continue;
+        std::vector<uint32_t> gone;   // openings moved up: taken out of this level after the walk (no erase while walking)
+        for (Element& w : L.elements) {
+            if (!isWall(w)) continue;
+            const double h = w.height > 0.0 ? w.height : L.height;
+            const double top = L.elevation + w.base + h;
+            // The lowest level above whose floor this wall goes through and that has a full wall on the same path.
+            for (size_t lj = 0; lj < plan.levels.size(); ++lj) {
+                Level& U = plan.levels[lj];
+                if (lj == li || U.isView() || U.elevation <= L.elevation + w.base + 0.01 || U.elevation >= top - 0.01) continue;
+                Element* up = nullptr;
+                for (Element& u : U.elements) {
+                    if (!isWall(u)) continue;
+                    if ((u.height > 0.0 ? u.height : U.height) < 0.8 * U.height) continue;   // a railing is not a wall
+                    // Same place: every point of the upper wall's axis lies inside this wall's band (or on its axis).
+                    bool same = true;
+                    for (const Vec2& q : u.pts)
+                        if (distToPolyline(q, w.pts, wallClosed(w)) > 0.5 * w.thickness + 1e-6) { same = false; break; }
+                    if (same) { up = &u; break; }
+                }
+                if (!up) continue;
+                const double newH = U.elevation - L.elevation - w.base;
+                const bool samePath = up->pts.size() == w.pts.size() && wallClosed(*up) == wallClosed(w) &&
+                    [&] { for (size_t i = 0; i < w.pts.size(); ++i) if (length(up->pts[i] - w.pts[i]) > 1e-6) return false; return true; }();
+                // The openings above the new top: they move to the upper wall (same path), or the wall is left alone.
+                std::vector<Element*> above; bool straddle = false;
+                for (Element& o : L.elements) {
+                    if (o.kind != Kind::Opening || o.host != w.id) continue;
+                    if (o.base >= newH - 1e-6) above.push_back(&o);
+                    else if (o.base + o.height > newH + 1e-6) straddle = true;
+                }
+                if (straddle || (!above.empty() && !samePath)) {
+                    if (notes) notes->push_back(w.name + " #" + std::to_string(w.id) + ": goes through " + U.name +
+                                                (straddle ? " but an opening crosses that floor" : " with openings above it and another path"));
+                    break;
+                }
+                const uint32_t upId = up->id;
+                for (Element* o : above) {
+                    Element moved = *o;
+                    moved.host = upId; moved.base = o->base - newH;   // same id: it is the same opening, one floor up
+                    gone.push_back(o->id);
+                    U.elements.push_back(moved);
+                }
+                w.height = newH;
+                ++cut;
+                if (notes) notes->push_back(w.name + " #" + std::to_string(w.id) + ": cut at " + U.name + " (" +
+                                            std::to_string(above.size()) + " openings moved up)");
+                goto nextWall;
+            }
+        nextWall:;
+        }
+        if (!gone.empty())
+            L.elements.erase(std::remove_if(L.elements.begin(), L.elements.end(), [&](const Element& o) {
+                return std::find(gone.begin(), gone.end(), o.id) != gone.end(); }), L.elements.end());
+    }
+    return cut;
+}
+
+
+namespace {
+/// The part of an open polyline between distances s0 and s1 along it.
+std::vector<Vec2> subPath(const std::vector<Vec2>& P, double s0, double s1) {
+    std::vector<Vec2> out;
+    double acc = 0.0;
+    for (size_t i = 0; i + 1 < P.size(); ++i) {
+        const double L = length(P[i + 1] - P[i]);
+        const double a = acc, b = acc + L;
+        if (b > s0 && a < s1 && L > 1e-12) {
+            const Vec2 p0 = P[i] + (P[i + 1] - P[i]) * (std::max(s0, a) - a) / L;
+            const Vec2 p1 = P[i] + (P[i + 1] - P[i]) * (std::min(s1, b) - a) / L;
+            if (out.empty() || length(out.back() - p0) > 1e-9) out.push_back(p0);
+            out.push_back(p1);
+        }
+        acc = b;
+    }
+    return out;
+}
+/// Where two segments' interiors cross: the parameters along each (false if they do not).
+bool segCross(const Vec2& a0, const Vec2& a1, const Vec2& b0, const Vec2& b1, double& ta, double& tb) {
+    const Vec2 r = a1 - a0, q = b1 - b0;
+    const double den = r.x * q.y - r.y * q.x;
+    if (std::abs(den) < 1e-12) return false;
+    const Vec2 w = b0 - a0;
+    ta = (w.x * q.y - w.y * q.x) / den; tb = (w.x * r.y - w.y * r.x) / den;
+    // A crossing AT A VERTEX counts once: the start of a segment yes, its end no (the next segment's start).
+    return ta >= 0.0 && ta < 1.0 && tb >= 0.0 && tb < 1.0;
+}
+} // namespace
+
+int splitWallCrossings(Plan& plan, Level& L, std::vector<std::string>* notes) {
+    int split = 0;
+    for (bool again = true; again;) {
+        again = false;
+        for (size_t ai = 0; ai < L.elements.size() && !again; ++ai) {
+            if (!isWall(L.elements[ai])) continue;
+            for (size_t bi = 0; bi < L.elements.size() && !again; ++bi) {
+                if (bi == ai || !isWall(L.elements[bi])) continue;
+                const Element& A = L.elements[ai]; const Element& B = L.elements[bi];
+                // A yields: open, and thinner (equal: newer).
+                if (wallClosed(A)) continue;
+                if (!wallClosed(B) && (A.thickness > B.thickness + 1e-9 || (std::abs(A.thickness - B.thickness) <= 1e-9 && A.id < B.id))) continue;
+                const int mb = segCount(B.pts.size(), wallClosed(B));
+                double accA = 0.0;
+                for (size_t i = 0; !again && i + 1 < A.pts.size(); ++i) {   // `again` first: after a split A is gone
+                    const Vec2 a0 = A.pts[i], a1 = A.pts[i + 1];
+                    const double LA = length(a1 - a0);
+                    for (int j = 0; !again && j < mb; ++j) {
+                        const Vec2 b0 = B.pts[(size_t)j], b1 = B.pts[(size_t)(j + 1) % B.pts.size()];
+                        double ta, tb;
+                        if (!segCross(a0, a1, b0, b1, ta, tb)) continue;
+                        const Vec2 da = normalize(a1 - a0), db = normalize(b1 - b0);
+                        const double sn = std::max(std::abs(da.x * db.y - da.y * db.x), 0.25);
+                        const double half = 0.5 * B.thickness / sn, sA = accA + ta * LA, total = pathLength(A.pts, false);
+                        // A crossing at an end is a T or an L (trimWallJunctions), not an X.
+                        if (sA - half < 1e-3 || sA + half > total - 1e-3) continue;
+                        bool onIt = false;
+                        for (const Element& o : L.elements)
+                            if (o.kind == Kind::Opening && o.host == A.id && o.along + 0.5 * o.width > sA - half && o.along - 0.5 * o.width < sA + half) onIt = true;
+                        if (onIt) {
+                            if (notes) notes->push_back("#" + std::to_string(A.id) + " crosses #" + std::to_string(B.id) + " with an opening on the crossing: left whole");
+                            continue;
+                        }
+                        Element second = A;
+                        second.id = plan.newId();
+                        second.pts = subPath(A.pts, sA + half, total);
+                        const uint32_t aId = A.id;
+                        std::vector<Vec2> first = subPath(A.pts, 0.0, sA - half);
+                        for (Element& o : L.elements)
+                            if (o.kind == Kind::Opening && o.host == aId && o.along > sA) { o.host = second.id; o.along -= sA + half; }
+                        L.elements[ai].pts = first;
+                        L.elements.push_back(second);   // (invalidates A and B: the loops start again)
+                        ++split; again = true;
+                    }
+                    accA += LA;
+                }
+            }
+        }
+    }
+    return split;
+}
+
+int removeBuriedWalls(Plan& plan, std::vector<std::string>* notes) {
+    struct Ref { size_t level, index; double z0, z1; };
+    std::vector<Ref> walls;
+    for (size_t li = 0; li < plan.levels.size(); ++li) {
+        const Level& L = plan.levels[li];
+        if (L.isView()) continue;
+        for (size_t i = 0; i < L.elements.size(); ++i) {
+            const Element& e = L.elements[i];
+            if (!isWall(e)) continue;
+            const double z0 = L.elevation + e.base;
+            walls.push_back({ li, i, z0, z0 + (e.height > 0.0 ? e.height : L.height) });
+        }
+    }
+    auto within = [](const Element& h, const Vec2& p) {   // inside or on the band (closed ends included)
+        double along = 0.0;
+        const double d = distToPolyline(p, h.pts, wallClosed(h), &along);
+        if (d > 0.5 * h.thickness + 1e-6) return false;
+        if (wallClosed(h)) return true;
+        return along >= -1e-6 && along <= pathLength(h.pts, false) + 1e-6 && d <= 0.5 * h.thickness + 1e-6;
+    };
+    std::vector<std::pair<size_t, uint32_t>> gone;
+    for (const Ref& w : walls) {
+        const Element& W = plan.levels[w.level].elements[w.index];
+        for (const Ref& h : walls) {
+            if (&h == &w) continue;
+            const Element& H = plan.levels[h.level].elements[h.index];
+            if (w.z0 < h.z0 - 0.01 || w.z1 > h.z1 + 0.01) continue;
+            if (std::find(gone.begin(), gone.end(), std::make_pair(h.level, H.id)) != gone.end()) continue;
+            // Every corner of its band inside the other's (the band is straight between its corners).
+            bool all = true;
+            for (const Polygon& poly : lineBand(W, {}).pieces) {
+                for (size_t k = 0; k < poly.size() && all; ++k) {
+                    const Vec2 a = poly[k], b = poly[(k + 1) % poly.size()];
+                    for (int t = 0; t <= 4 && all; ++t) all = within(H, a + (b - a) * (t / 4.0));
+                }
+                if (!all) break;
+            }
+            if (!all) continue;
+            bool hasOpenings = false;
+            for (const Element& o : plan.levels[w.level].elements) if (o.kind == Kind::Opening && o.host == W.id) hasOpenings = true;
+            if (hasOpenings) {
+                if (notes) notes->push_back(W.name + " #" + std::to_string(W.id) + " lies inside #" + std::to_string(H.id) + " but has openings: kept");
+                break;
+            }
+            if (notes) notes->push_back(W.name + " #" + std::to_string(W.id) + " lies inside " + H.name + " #" + std::to_string(H.id) + ": removed");
+            gone.push_back({ w.level, W.id });
+            break;
+        }
+    }
+    for (const auto& g : gone) {
+        auto& els = plan.levels[g.first].elements;
+        els.erase(std::remove_if(els.begin(), els.end(), [&](const Element& e) { return e.id == g.second; }), els.end());
+    }
+    return (int)gone.size();
+}
+
+std::vector<Vec2> convexHull(std::vector<Vec2> p) {
+    std::sort(p.begin(), p.end(), [](const Vec2& a, const Vec2& b) { return a.x != b.x ? a.x < b.x : a.y < b.y; });
+    p.erase(std::unique(p.begin(), p.end(), [](const Vec2& a, const Vec2& b) { return std::abs(a.x - b.x) < 1e-9 && std::abs(a.y - b.y) < 1e-9; }), p.end());
+    if (p.size() < 3) return p;
+    auto cross = [](const Vec2& o, const Vec2& a, const Vec2& b) { return (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x); };
+    std::vector<Vec2> h(2 * p.size());
+    size_t k = 0;
+    for (size_t i = 0; i < p.size(); ++i) { while (k >= 2 && cross(h[k - 2], h[k - 1], p[i]) <= 0) --k; h[k++] = p[i]; }
+    for (size_t i = p.size() - 1, t = k + 1; i-- > 0;) { while (k >= t && cross(h[k - 2], h[k - 1], p[i]) <= 0) --k; h[k++] = p[i]; }
+    h.resize(k - 1);
+    return h;
 }
 
 } // namespace plans

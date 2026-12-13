@@ -37,14 +37,22 @@ extern "C" {
 /// con otra versión: leería campos en sitios que no son.
 #define HARUKA_EDITOR_PLUGIN_API_VERSION 1
 
+/* What exports a symbol: a Windows DLL exports nothing unless told (dllexport); on Linux the plugin is
+   built with hidden visibility and only these come out. */
+#if defined(_WIN32)
+#define HARUKA_EDITOR_PLUGIN_VISIBLE __declspec(dllexport)
+#else
+#define HARUKA_EDITOR_PLUGIN_VISIBLE __attribute__((visibility("default")))
+#endif
+
 #ifdef __cplusplus
-#define HARUKA_EDITOR_PLUGIN_EXPORT extern "C" __attribute__((visibility("default")))
+#define HARUKA_EDITOR_PLUGIN_EXPORT extern "C" HARUKA_EDITOR_PLUGIN_VISIBLE
 /* La declaración `extern "C"` previa es lo que da enlace EXTERNO a la definición `const` de debajo. */
 #define HARUKA_EDITOR_PLUGIN_DECLARE_API()                                     \
     HARUKA_EDITOR_PLUGIN_EXPORT const int haruka_editor_plugin_api;            \
     const int haruka_editor_plugin_api = HARUKA_EDITOR_PLUGIN_API_VERSION
 #else
-#define HARUKA_EDITOR_PLUGIN_EXPORT __attribute__((visibility("default")))
+#define HARUKA_EDITOR_PLUGIN_EXPORT HARUKA_EDITOR_PLUGIN_VISIBLE
 #define HARUKA_EDITOR_PLUGIN_DECLARE_API()                                     \
     HARUKA_EDITOR_PLUGIN_EXPORT const int haruka_editor_plugin_api = HARUKA_EDITOR_PLUGIN_API_VERSION
 #endif

@@ -79,17 +79,24 @@ const Material* Plan::material(const std::string& id) const {
 std::vector<Material> defaultMaterials() {
     // Rayados de arquitecto: el de cada material es el convencional (ladrillo a 45°, hormigón cruzado, tierra y agua
     // apenas marcados…). El color es para el modo color y para el 3D.
+    // Laid materials carry their real unit: brick 24 × 6.5 cm + 1 cm joint, ashlar 90 × 45, boards 4 m × 20 cm.
+    auto laid = [](Material m, double len, double height, double joint, bool bond) {
+        m.unit.len = len; m.unit.height = height; m.unit.joint = joint; m.unit.bond = bond;
+        return m;
+    };
+    auto cored = [](Material m, const char* core) { m.core = core; return m; };
     return {
-        { "brick",  "Brick",   0xA0523C, "lines", 45.0, 1.2, "" },
-        { "stone",    "Stone",     0x9A968C, "cross", 45.0, 2.0, "" },
-        { "wood",    "Wood",     0x9C7448, "lines", 0.0,  1.0, "" },
+        laid({ "brick",  "Brick",   0xA0523C, "lines", 45.0, 1.2, "" }, 0.25, 0.075, 0.01, true),
+        laid({ "stone",    "Stone",     0x9A968C, "cross", 45.0, 2.0, "" }, 0.90, 0.45, 0.012, true),
+        laid({ "wood",    "Wood",     0x9C7448, "lines", 0.0,  1.0, "" }, 4.00, 0.20, 0.004, true),
         { "concrete",  "Concrete",   0xA8A8A4, "cross", 45.0, 1.2, "" },
-        { "plaster",      "Plaster",       0xE8E4DA, "none",  0.0,  1.5, "" },
+        cored({ "plaster",      "Plaster",       0xE8E4DA, "none",  0.0,  1.5, "" }, "brick"),
         { "roof_tile",      "Roof tile",       0xB4552E, "lines", 135.0, 1.6, "" },
         { "earth",    "Earth",     0x8A7556, "dots",  0.0,  2.5, "" },
         { "paving",   "Paving",    0x7C7A76, "grid",  0.0,  2.0, "" },
         { "water",      "Water",       0x5B86A8, "lines", 0.0,  3.0, "" },
         { "vegetation","Vegetation", 0x6B8A4E, "dots",  0.0,  2.0, "" },
+        { "mortar",   "Mortar",    0xC9C3B5, "dots",  0.0,  1.0, "" },
     };
 }
 
@@ -115,6 +122,12 @@ std::string toJson(const Plan& plan) {
         json o{ { "id", m.id }, { "name", m.name }, { "color", hexColor(m.color) }, { "hatch", m.hatch },
                 { "hatchAngle", m.hatchAngle }, { "hatchSpacing", m.hatchSpacing } };
         if (!m.texture.empty()) { o["texture"] = m.texture; o["textureSize"] = m.textureSize; }
+        if (m.unit.laid()) {
+            json u{ { "len", m.unit.len }, { "height", m.unit.height }, { "joint", m.unit.joint }, { "bond", m.unit.bond } };
+            if (m.unit.mortar != "mortar") u["mortar"] = m.unit.mortar;
+            o["unit"] = u;
+        }
+        if (!m.core.empty()) o["core"] = m.core;
         mats.push_back(o);
     }
     j["materials"] = mats;
@@ -188,6 +201,7 @@ std::string toJson(const Plan& plan) {
                 o["points"] = pts(e.pts); o["ref"] = e.ref; o["rotation"] = e.rotation;
                 if (e.refLevel != 0) o["refLevel"] = e.refLevel;
                 if (e.scale != 1.0) o["scale"] = e.scale;
+                if (e.base != 0.0) o["base"] = e.base;   // raised over its level's floor (on pillars)
                 o["extent"] = { e.extentLo.x, e.extentLo.y, e.extentHi.x, e.extentHi.y };
                 break;
             }
@@ -228,6 +242,14 @@ bool fromJson(const std::string& text, Plan& out, std::string* error) {
             mt.hatchSpacing = get<double>(m, "hatchSpacing", mt.hatchSpacing);
             mt.texture = get<std::string>(m, "texture", "");
             mt.textureSize = std::max(get<double>(m, "textureSize", mt.textureSize), 1e-3);
+            if (auto u = m.find("unit"); u != m.end() && u->is_object()) {
+                mt.unit.len = std::max(get<double>(*u, "len", 0.0), 0.0);
+                mt.unit.height = std::max(get<double>(*u, "height", 0.0), 0.0);
+                mt.unit.joint = std::clamp(get<double>(*u, "joint", mt.unit.joint), 0.0, 0.5 * std::min(mt.unit.len, mt.unit.height));
+                mt.unit.bond = get<bool>(*u, "bond", true);
+                mt.unit.mortar = get<std::string>(*u, "mortar", mt.unit.mortar);
+            }
+            mt.core = get<std::string>(m, "core", std::string());
             if (!mt.id.empty()) p.materials.push_back(mt);
         }
     else p.materials = defaultMaterials();   // un plano escrito por otra herramienta sin paleta: la de partida

@@ -10,7 +10,7 @@
 #include "Haruka/Core/Components/MeshRendererComponent.h"
 #include "Haruka/Core/Components/ScriptComponent.h"
 #include "Haruka/World/Props/PropCond.h"                  // parsePropCond: valida el `when` en vivo
-#include <nfd.h>
+#include "os/file_dialog.h"
 #include <algorithm>
 #include <filesystem>
 #include <iostream>
@@ -31,11 +31,10 @@ bool isReservedProp(const std::string& k) {
 // Abre un selector de archivos y convierte la ruta elegida a relativa del
 // proyecto (si vive dentro de él) o a absoluta en caso contrario.
 bool pickTexturePath(const std::string& projectPath, std::string& out) {
-    nfdchar_t* outPath = nullptr;
-    nfdresult_t result = NFD_OpenDialog("png,jpg,jpeg,tga,bmp,exr", nullptr, &outPath);
-    if (result == NFD_OKAY && outPath) {
+    std::string outPath;
+    const bool picked = editor_os::openFileDialog("png,jpg,jpeg,tga,bmp,exr", nullptr, outPath);
+    if (picked) {
         std::string abs(outPath);
-        free(outPath);
         if (!projectPath.empty()) {
             std::error_code ec;
             std::string absNorm = std::filesystem::weakly_canonical(abs, ec).string();

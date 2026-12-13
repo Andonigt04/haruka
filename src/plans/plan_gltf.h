@@ -17,6 +17,7 @@
 #include "plans/plan_mesh.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -33,7 +34,15 @@ struct GlbNode {
 };
 
 /// A binary glTF of `meshes` placed by `nodes` (empty nodes = each mesh once at the origin). Textures are embedded.
-std::vector<uint8_t> writeGlb(const std::vector<Mesh>& meshes, const std::vector<GlbNode>& nodes, std::string* error = nullptr);
+/// The materials of the meshes' PIECES are in it too (with no triangles): `materialIndex` gets key → glTF material.
+std::vector<uint8_t> writeGlb(const std::vector<Mesh>& meshes, const std::vector<GlbNode>& nodes, std::string* error = nullptr,
+                              std::map<std::string, int>* materialIndex = nullptr);
+/// The meshes' pieces (MeshOptions::pieces), in glTF axes, as the game reads them next to the `.glb` (`<glb>.pieces`;
+/// haruka-cpp Game/Construction/PieceFile.h: "HKPIECE1", u32 materials × {i32 glTF material, f32 tile}, u32 pieces ×
+/// {u32 material, u32 k, k×3 f32 cap A, k×3 f32 cap B}, little endian). Empty if there are none.
+std::vector<uint8_t> writePieces(const std::vector<Mesh>& meshes, const std::map<std::string, int>& materialIndex);
+/// Writes the `.glb` and, when the meshes have pieces (only with no nodes: each mesh at the origin), `<path>.pieces`;
+/// an old `<path>.pieces` is removed when there are none (it would be baked into the new model).
 bool writeGlbFile(const std::string& path, const std::vector<Mesh>& meshes, const std::vector<GlbNode>& nodes, std::string* error = nullptr);
 /// Splits a `.glb` into its JSON and binary chunks (for tests and tools). False if it is not a valid glTF 2 binary.
 bool readGlb(const std::vector<uint8_t>& glb, std::string& json, std::vector<uint8_t>& bin);

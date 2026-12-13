@@ -1,41 +1,54 @@
 #include "export_panel.h"
 #include "Haruka/Core/Project.h"
+#include "Haruka/Core/Jobs/JobSystem.h"
 #include "engine_sdk.h"   // runtime del motor activo, para copiarlo al export
 
 #include <imgui.h>
-#include <nfd.h>
+#include "os/file_dialog.h"
 #include <filesystem>
 #include <iostream>
 #include <cstring>
 #include <system_error>
 #include <fstream>
 #include <algorithm>
+#include <atomic>
+#include <thread>
+#include "os/os.h"                   // RAM / cores for the build parallelism
+#include "Haruka/Core/Platform.h"   // last: <windows.h> on Windows
 
 namespace fs = std::filesystem;
 
 namespace {
-struct FileCopyPlan {
-    fs::path sourceRoot;
-    fs::path destinationRoot;
-    std::vector<fs::path> files;
-    size_t cursor = 0;
+// One step of the export: a shell command and where it leaves the progress bar.
+struct ExportStep {
     std::string label;
+    std::string command;
+    float progressAfter = 0.0f;
 };
+
+std::string quoted(const fs::path& p) { return "\"" + p.string() + "\""; }
+
+// Build parallelism bounded by RAM, as the editor's Compile and build.sh: ~0.6 GB per compiler job.
+int ramBoundedJobs() {
+    const long availMb = editor_os::availableMemoryMb();
+    const long cores = std::max(1L, editor_os::cpuCount());
+    if (availMb <= 0) return (int)cores;
+    const long jobs = std::max(1L, (std::max(availMb - 1536, 600L)) / 600);
+    return (int)std::min(jobs, cores);
+}
 }
 
 struct ExportPanel::ExportBatchState {
-    Haruka::Core::Project* project = nullptr;
     fs::path projectPath;
     fs::path exportFolder;
-    fs::path shadersSource;
-    std::string engineBinary;
-    std::string logicLibSrc;
-    std::string logicLibDst;
-    std::string runScriptPath;
-    std::vector<FileCopyPlan> plans;
-    size_t planCursor = 0;
-    std::string status;
-    bool ready = false;
+    fs::path installerFolder;
+    fs::path logPath;
+    std::vector<ExportStep> steps;
+    std::atomic<int> stepIndex{ 0 };       // the step running (== steps.size() when all passed)
+    std::atomic<int> failedStep{ -1 };
+    std::atomic<int> exitCode{ 0 };
+    std::atomic<bool> done{ false };
+    std::atomic<bool> cancelled{ false };  // the running command cannot be killed: the rest is skipped
 };
 
 ExportPanel::ExportTask::ExportTask(ExportPanel* panel)
@@ -62,7 +75,8 @@ void ExportPanel::ExportTask::onUpdate() {
 
 void ExportPanel::ExportTask::onCancel() {
     if (owner) {
-        owner->setExportError("Export cancelled by user.");
+        if (owner->batchState) owner->batchState->cancelled = true;   // the running command finishes, nothing after it
+        owner->setExportError("Export cancelled (the command already running finishes in the background).");
         owner->finishExportTask();
     }
 }
@@ -110,31 +124,24 @@ void ExportPanel::render(Haruka::Core::Project* proj) {
             ImGui::InputText("Author##export", author, sizeof(author));
             ImGui::InputTextMultiline("Description##export", description, sizeof(description),
                                      ImVec2(-1, 80));
-            ImGui::InputText("Shaders Folder##export", shadersPath, sizeof(shadersPath));
-            ImGui::SameLine();
-            ImGui::TextDisabled("(Path to copy into ../shaders)");
         }
         
-        // ===== CONFIGURACIÓN DE BUILD =====
+        // ===== BUILD =====
         if (ImGui::CollapsingHeader("Build Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
-            const char* buildTypes[] = { "Debug", "Release", "Shipping" };
+            const char* buildTypes[] = { "Release", "RelWithDebInfo" };
             ImGui::Combo("Build Type##export", &buildTypeSelected, buildTypes, IM_ARRAYSIZE(buildTypes));
             ImGui::SameLine();
             ImGui::TextDisabled("(?)");
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Debug: Full symbols\nRelease: Optimized\nShipping: Maximum optimization");
-            }
-            
-            const char* platforms[] = { "Linux 64-bit", "Windows 64-bit", "macOS 64-bit" };
-            ImGui::Combo("Platform##export", &platformSelected, platforms, IM_ARRAYSIZE(platforms));
-        }
-        
-        // ===== OPCIONES DE COMPILACIÓN =====
-        if (ImGui::CollapsingHeader("Compilation Options")) {
-            ImGui::Checkbox("Include Debug Symbols##export", &includeDebugSymbols);
-            ImGui::Checkbox("Optimize Assets##export", &optimizeAssets);
-            ImGui::Checkbox("Strip Unused Content##export", &stripUnusedContent);
-            ImGui::Checkbox("Compress Assets##export", &compressAssets);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Release: optimized\nRelWithDebInfo: optimized, with debug symbols (.pdb)");
+#if defined(_WIN32)
+            ImGui::Text("Platform: Windows 64-bit (this machine; no cross-compiling)");
+            ImGui::Checkbox("Also make the installer (NSIS setup .exe, needs NSIS)##export", &makeInstaller);
+#else
+            ImGui::Text("Platform: Linux 64-bit (this machine; no cross-compiling)");
+            ImGui::Checkbox("Also make the package (.tar.gz)##export", &makeInstaller);
+#endif
+            ImGui::TextDisabled("Builds in <project>/build-export (RELEASE=ON), then installs with the game's own rules.");
         }
         
         ImGui::Separator();
@@ -156,16 +163,15 @@ void ExportPanel::render(Haruka::Core::Project* proj) {
         }
         ImGui::SameLine();
         if (ImGui::Button("...")) {
-            nfdchar_t* outPath = nullptr;
-            nfdresult_t result = NFD_PickFolder(nullptr, &outPath);
-            if (result == NFD_OKAY && outPath) {
-                strncpy(exportPath, outPath, sizeof(exportPath));
+            std::string outPath;
+            const bool picked = editor_os::pickFolderDialog(nullptr, outPath);
+            if (picked) {
+                strncpy(exportPath, outPath.c_str(), sizeof(exportPath));
                 exportPath[sizeof(exportPath)-1] = '\0';
                 if (proj) {
                     auto& config = proj->getConfig();
                     config.outputPath = exportPath;
                 }
-                free(outPath);
             }
         }
         ImGui::SameLine();
@@ -241,8 +247,6 @@ void ExportPanel::loadProjectSettings(Haruka::Core::Project* proj) {
     author[sizeof(author)-1] = '\0';
     strncpy(description, config.exportSettings.description.c_str(), sizeof(description));
     description[sizeof(description)-1] = '\0';
-    strncpy(shadersPath, config.shadersPath.c_str(), sizeof(shadersPath));
-    shadersPath[sizeof(shadersPath)-1] = '\0';
     // Sincronizar exportPath con config.outputPath
     if (!config.outputPath.empty()) {
         strncpy(exportPath, config.outputPath.c_str(), sizeof(exportPath));
@@ -269,60 +273,70 @@ bool ExportPanel::prepareExport(Haruka::Core::Project* proj, std::string& error)
     config.exportSettings.author = std::string(author);
     config.exportSettings.description = std::string(description);
 
-    if (config.engineBinary.empty()) {
-        // Runtime que se copia junto al juego exportado. Primero el build del propio proyecto
-        // y si no, el que declare el motor activo (EngineSdk); antes había aquí una ruta
-        // absoluta de la máquina de desarrollo, que en cualquier otra apunta a la nada.
-        std::string defaultEngineBin = project->getPath() + "/../../build/HarukaEngine";
-        if (std::filesystem::exists(defaultEngineBin)) {
-            config.engineBinary = std::filesystem::absolute(defaultEngineBin).string();
-        } else if (const EngineSdk& engine = EngineSdk::current(); !engine.runtimeBinary.empty()) {
-            config.engineBinary = engine.runtimeBinary;
-        } else {
-            config.engineBinary = "HarukaEngine";   // se busca en el PATH
-        }
-    }
     project->save();
 
-    batchState = std::make_unique<ExportBatchState>();
-    batchState->project = project;
-    batchState->projectPath = project->getPath();
-    batchState->exportFolder = config.outputPath.empty() ? fs::path(batchState->projectPath) / "export" : fs::path(config.outputPath);
-    batchState->shadersSource = shadersPath;
-    batchState->engineBinary = config.engineBinary;
-    batchState->logicLibSrc = (batchState->projectPath / "build" / ("lib" + config.name + ".so")).string();
-    batchState->logicLibDst = (batchState->exportFolder / ("lib" + config.name + ".so")).string();
-    batchState->runScriptPath = (batchState->exportFolder / config.name).string();
-
-    try {
-        fs::create_directories(batchState->exportFolder);
-        batchState->plans.clear();
-
-        auto collectFiles = [](const fs::path& root) {
-            std::vector<fs::path> result;
-            if (!fs::exists(root)) return result;
-            for (const auto& entry : fs::recursive_directory_iterator(root)) {
-                if (entry.is_regular_file()) result.push_back(entry.path());
-            }
-            return result;
-        };
-
-        batchState->plans.push_back({batchState->projectPath / "scenes", batchState->exportFolder / "scenes", collectFiles(batchState->projectPath / "scenes"), 0, "Scenes"});
-        batchState->plans.push_back({batchState->projectPath / "assets", batchState->exportFolder / "assets", collectFiles(batchState->projectPath / "assets"), 0, "Assets"});
-        if (!batchState->shadersSource.empty() && fs::exists(batchState->shadersSource)) {
-            batchState->plans.push_back({batchState->shadersSource, batchState->exportFolder / "shaders", collectFiles(batchState->shadersSource), 0, "Shaders"});
-        }
-
-        exportStatus = "Export prepared.";
-        exportStatusError = false;
-        batchState->ready = true;
-        error.clear();
-        return true;
-    } catch (const std::exception& e) {
-        error = e.what();
-        batchState.reset();
+    const EngineSdk& engine = EngineSdk::current();
+    const char* cfg = buildTypeSelected == 1 ? "RelWithDebInfo" : "Release";
+    auto st = std::make_shared<ExportBatchState>();
+    st->projectPath = fs::absolute(project->getPath());
+    st->exportFolder = fs::absolute(config.outputPath.empty() ? st->projectPath / "export" : fs::path(config.outputPath));
+    st->installerFolder = st->exportFolder.parent_path() / (st->exportFolder.filename().string() + "-installer");
+    st->logPath = st->exportFolder / "export.log";
+    if (!fs::exists(st->projectPath / "CMakeLists.txt")) {
+        error = "The project has no CMakeLists.txt: nothing to build.";
         return false;
     }
+    const fs::path buildDir = st->projectPath / "build-export";
+
+    // Configure: a tree of its own with the install rules on (RELEASE=ON; a template project installs
+    // always). Same arguments as the editor's Compile: the project's name and the ACTIVE engine.
+    std::string configure = "cmake -S " + quoted(st->projectPath) + " -B " + quoted(buildDir) +
+                            " -DRELEASE=ON -DCMAKE_BUILD_TYPE=" + cfg;
+    if (!config.name.empty()) configure += " -DPROJECT_NAME=\"" + config.name + "\"";
+    if (engine.valid()) configure += " -D" + engine.cmakeEngineVar + "=\"" + engine.root + "\"";
+    // The packages (SDL3, assimp...) are downloaded and built by the engine's CMake, the same on every OS.
+    st->steps.push_back({ "Configuring (cmake)...", configure, 0.10f });
+    st->steps.push_back({ "Building (first time: the engine too, this takes a while)...",
+                          "cmake --build " + quoted(buildDir) + " --config " + cfg + " --parallel " + std::to_string(ramBoundedJobs()), 0.80f });
+    st->steps.push_back({ "Installing into the export folder...",
+                          "cmake --install " + quoted(buildDir) + " --config " + cfg + " --prefix " + quoted(st->exportFolder), makeInstaller ? 0.88f : 1.0f });
+    if (makeInstaller)
+        st->steps.push_back({ "Packing the installer (cpack)...",
+                              "cpack --config " + quoted(buildDir / "CPackConfig.cmake") + " -C " + cfg + " -B " + quoted(st->installerFolder), 1.0f });
+
+    try {
+        fs::create_directories(st->exportFolder);
+        std::ofstream(st->logPath, std::ios::trunc) << "Export of " << config.name << " (" << cfg << ")\n";
+    } catch (const std::exception& e) {
+        error = e.what();
+        return false;
+    }
+
+    // The worker: one command after the other, the output appended to the log. It owns only `st`. A long-lived
+    // loop (minutes of build), not a job: registered with the engine's pool (`spawnDedicated`) so it counts.
+    Haruka::Core::Jobs::jobs().spawnDedicated("export", [st](std::stop_token) {
+        for (size_t i = 0; i < st->steps.size(); ++i) {
+            if (st->cancelled) break;
+            st->stepIndex = (int)i;
+            { std::ofstream log(st->logPath, std::ios::app); log << "\n> " << st->steps[i].command << "\n"; }
+#if defined(_WIN32)
+            // cmd strips the outer quotes of a line that starts with one: wrap the whole line once more.
+            const std::string line = "\"" + st->steps[i].command + " >> " + quoted(st->logPath) + " 2>&1\"";
+#else
+            const std::string line = st->steps[i].command + " >> " + quoted(st->logPath) + " 2>&1";
+#endif
+            const int rc = std::system(line.c_str());
+            if (rc != 0) { st->exitCode = rc; st->failedStep = (int)i; break; }
+        }
+        if (st->failedStep < 0 && !st->cancelled) st->stepIndex = (int)st->steps.size();
+        st->done = true;
+    }).detach();
+
+    batchState = st;
+    exportStatus = "Export started.";
+    exportStatusError = false;
+    error.clear();
+    return true;
 }
 
 void ExportPanel::setExportError(const std::string& message) {
@@ -337,6 +351,11 @@ void ExportPanel::startExportTask(Haruka::Core::Project* proj) {
         return;
     }
 
+    if (lastJobRunning()) {
+        exportStatus = "The previous (cancelled) export is still finishing its command.";
+        exportStatusError = true;
+        return;
+    }
     pendingProject = proj;
     activeTask = std::make_unique<ExportTask>(this);
     if (!activeTask->start()) {
@@ -347,89 +366,38 @@ void ExportPanel::startExportTask(Haruka::Core::Project* proj) {
 }
 
 void ExportPanel::updateExportTask() {
-    if (!batchState || !batchState->ready) {
+    if (!batchState) return;
+    const ExportBatchState& st = *batchState;
+    const int i = std::min<int>(st.stepIndex, (int)st.steps.size() - 1);
+    if (!st.done) {
+        const float before = i > 0 ? st.steps[(size_t)i - 1].progressAfter : 0.0f;
+        exportStatus = st.steps[(size_t)i].label;
+        exportStatusError = false;
+        if (activeTask) activeTask->reportProgress(before, exportStatus);
         return;
     }
-
-    constexpr size_t kFilesPerFrame = 80;
-    size_t totalFiles = 0;
-    size_t doneFiles = 0;
-    for (const auto& plan : batchState->plans) {
-        totalFiles += plan.files.size();
-        doneFiles += std::min(plan.cursor, plan.files.size());
-    }
-
-    if (batchState->planCursor < batchState->plans.size()) {
-        auto& plan = batchState->plans[batchState->planCursor];
-        fs::create_directories(plan.destinationRoot);
-        size_t processed = 0;
-        while (plan.cursor < plan.files.size() && processed < kFilesPerFrame) {
-            const auto& sourceFile = plan.files[plan.cursor++];
-            auto relative = fs::relative(sourceFile, plan.sourceRoot);
-            auto destinationFile = plan.destinationRoot / relative;
-            fs::create_directories(destinationFile.parent_path());
-            std::error_code ec;
-            fs::copy_file(sourceFile, destinationFile, fs::copy_options::overwrite_existing, ec);
-            if (ec) {
-                setExportError(std::string("Failed to copy ") + sourceFile.string() + ": " + ec.message());
-                if (activeTask) activeTask->reportFail(exportStatus);
-                finishExportTask();
-                return;
-            }
-            processed++;
-            doneFiles++;
-        }
-
-        if (plan.cursor >= plan.files.size()) {
-            batchState->planCursor++;
-        }
-
-        float stageRatio = batchState->plans.empty() ? 1.0f : static_cast<float>(batchState->planCursor) / static_cast<float>(batchState->plans.size());
-        float fileRatio = totalFiles == 0 ? 1.0f : static_cast<float>(doneFiles) / static_cast<float>(totalFiles);
-        if (batchState->planCursor < batchState->plans.size()) {
-            exportStatus = "Copying " + batchState->plans[batchState->planCursor].label + "...";
-        } else {
-            exportStatus = "Finalizing export...";
-        }
-        if (activeTask) {
-            activeTask->reportProgress(std::clamp(0.15f + fileRatio * 0.55f + stageRatio * 0.20f, 0.0f, 0.95f), exportStatus);
-        }
-        return;
-    }
-
-    try {
-        if (!batchState->logicLibSrc.empty() && fs::exists(batchState->logicLibSrc)) {
-            fs::create_directories(fs::path(batchState->logicLibDst).parent_path());
-            fs::copy_file(batchState->logicLibSrc, batchState->logicLibDst, fs::copy_options::overwrite_existing);
-        }
-
-        if (!batchState->engineBinary.empty() && fs::exists(batchState->engineBinary)) {
-            fs::copy_file(batchState->engineBinary, batchState->exportFolder / "HarukaEngine", fs::copy_options::overwrite_existing);
-        }
-
-        fs::copy_file(batchState->projectPath / "project.hrk", batchState->exportFolder / "project.hrk", fs::copy_options::overwrite_existing);
-
-        std::ofstream runFile(batchState->runScriptPath);
-        runFile << "#!/bin/bash\n";
-        runFile << "DIR=\"$(dirname \"$0\")\"\n";
-        runFile << "$DIR/HarukaEngine $DIR/project.hrk\n";
-        runFile.close();
-        fs::permissions(batchState->runScriptPath, fs::perms::owner_exec | fs::perms::owner_write | fs::perms::owner_read);
-
-        exportStatus = "OK Game exported successfully to " + batchState->exportFolder.string();
+    if (st.failedStep >= 0) {
+        setExportError("Export failed at: " + st.steps[(size_t)st.failedStep].label + " (code " + std::to_string(st.exitCode.load()) +
+                       "). See " + st.logPath.string());
+        if (activeTask) activeTask->reportFail(exportStatus);
+    } else {
+        exportStatus = "OK Game exported to " + st.exportFolder.string();
+        if (makeInstaller) exportStatus += " · installer in " + st.installerFolder.string();
         exportStatusError = false;
         if (activeTask) activeTask->reportComplete(exportStatus);
-    } catch (const std::exception& e) {
-        setExportError(std::string("Export failed: ") + e.what());
-        if (activeTask) activeTask->reportFail(exportStatus);
     }
-
     finishExportTask();
 }
 
 void ExportPanel::finishExportTask() {
     pendingProject = nullptr;
+    lastJob = batchState;   // a cancelled job may still be running its command
     batchState.reset();
+}
+
+bool ExportPanel::lastJobRunning() const {
+    const auto job = lastJob.lock();
+    return job && !job->done;
 }
 
 void ExportPanel::saveProjectSettings(Haruka::Core::Project* proj) {
@@ -442,7 +410,6 @@ void ExportPanel::saveProjectSettings(Haruka::Core::Project* proj) {
     config.version = version;
     config.exportSettings.author = author;
     config.exportSettings.description = description;
-    config.shadersPath = shadersPath;
     // Guardar exportPath en config.outputPath
     config.outputPath = exportPath;
     project->save();

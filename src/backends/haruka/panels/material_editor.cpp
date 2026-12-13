@@ -1,6 +1,6 @@
 #include "material_editor.h"
 #include "Haruka/Tools/ErrorReporter.h"
-#include <nfd.h>
+#include "os/file_dialog.h"
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -10,11 +10,10 @@ namespace {
 // Selector de archivos → ruta relativa al proyecto (si está dentro de él).
 bool pickFilePath(const std::string& projectPath, const std::string& filter,
                   std::string& out) {
-    nfdchar_t* outPath = nullptr;
-    nfdresult_t result = NFD_OpenDialog(filter.c_str(), nullptr, &outPath);
-    if (result == NFD_OKAY && outPath) {
+    std::string outPath;
+    const bool picked = editor_os::openFileDialog(filter.c_str(), nullptr, outPath);
+    if (picked) {
         std::string abs(outPath);
-        free(outPath);
         if (!projectPath.empty()) {
             std::error_code ec;
             std::string absNorm = std::filesystem::weakly_canonical(abs, ec).string();

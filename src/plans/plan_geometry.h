@@ -34,6 +34,35 @@ struct Band {
 /** @brief Banda de una línea con grosor (`e.thickness` > 0) cortada por los huecos `openings` (sus `along` y `width`).
  *  Las esquinas van a inglete (con tope: un ángulo muy agudo se corta en chaflán). */
 Band lineBand(const Element& line, const std::vector<const Element*>& openings);
+/** @brief THE JUNCTIONS OF A LEVEL'S WALLS (Andoni 12-12: "la pared no se corta antes de ponerse"). Walls drawn from
+ *  axis to axis overlap where they meet: two solids in the same place, in 2D and in 3D. This moves their ENDS:
+ *   - a T (an open end inside another wall, away from that wall's ends): the end goes back to the other wall's face;
+ *   - an L of two separate walls (their ends at the same point, not in line): the thicker (or, equal, the older) goes
+ *     on to the other's outer face and the other stops at its inner face, so the corner is filled once.
+ *  An opening keeps its place: when a wall's FIRST point moves, its openings' `along` move with it. `onlyId` != 0:
+ *  only the ends of that wall and of the walls that end on it (what the editor does when a wall is laid).
+ *  Returns how many ends moved. */
+int trimWallJunctions(Level& level, uint32_t onlyId = 0);
+/** @brief TWO WALLS CROSSING (an X: both go through). The thinner one (equal: the newer) is split in two at the crossing,
+ *  each part ending at the other wall's face; its openings past the crossing go to the second part. An opening right
+ *  on the crossing leaves it whole (reported in `notes`). Open walls only split; the other may be closed.
+ *  Returns how many walls were split. */
+int splitWallCrossings(Plan& plan, Level& level, std::vector<std::string>* notes = nullptr);
+/** @brief BURIED WALLS: a wall whose band and heights lie wholly inside another wall (any level: a partition drawn
+ *  along an outer wall, a railing inside a double-height wall) adds nothing but a second solid in the same place.
+ *  It is removed, unless it carries openings (reported in `notes`). Returns how many were removed. */
+int removeBuriedWalls(Plan& plan, std::vector<std::string>* notes = nullptr);
+/** @brief WALLS STACKED TWICE (12-12): a wall taller than its level whose upper part runs into a FULL wall drawn in the
+ *  same place on a level above (the ground floor's 8 m outer wall and the upper floor's own outer wall) is cut at that
+ *  level's floor. Its openings that lay wholly above go to that upper wall when both walls have the same path (same
+ *  points), with their sill measured from the upper floor; if not, the wall is left as it was (reported in `notes`).
+ *  "Full": at least 80 % of its level's height (a railing on a double-height wall is not a second wall).
+ *  Returns how many walls were cut. */
+int clipStackedWalls(Plan& plan, std::vector<std::string>* notes = nullptr);
+
+/** @brief A strip of that band through the thickness: its faces at `oRight` and `oLeft` from the line (signed, left of
+ *  the line's direction positive; lineBand = ±thickness/2). Same corners and cuts, so strips side by side fit exactly. */
+Band bandBetween(const Element& line, const std::vector<const Element*>& openings, double oRight, double oLeft);
 
 /** @brief A stretch of a path, offset-ready: points, and per point the vector that moves it ONE unit to the left (the
  *  mitre at a corner — like lineBand's — or the plain normal at an end or a cut). `dir`: each segment's direction. */
@@ -129,6 +158,9 @@ Vec2 refToParent(const Element& ref, const Vec2& childPoint);
 Vec2 parentToRef(const Element& ref, const Vec2& parentPoint);
 /// Las 4 esquinas de lo que ocupa una referencia, en el padre.
 std::vector<Vec2> refCorners(const Element& ref);
+
+/// Convex hull (counter-clockwise) of points.
+std::vector<Vec2> convexHull(std::vector<Vec2> pts);
 /// La ruta de un `.plano` referenciado: relativa a la carpeta del que lo referencia (o absoluta).
 std::string resolveRefPath(const std::string& baseDir, const std::string& ref);
 /// Y al revés: cómo se guarda `absPath` desde un plano en `baseDir` (relativa si se puede).

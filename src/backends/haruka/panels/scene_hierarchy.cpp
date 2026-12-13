@@ -127,10 +127,12 @@ void SceneHierarchyPanel::onImGuiRender() {
     ImGui::Separator();
     
     if (currentScene) {
-        const auto& objects = currentScene->getObjects();
+        // By reference (`getObjects()` copies every object, every frame). What an `include` entry brings (a town:
+        // tens of thousands of objects) is not listed one by one: the entry stands for it.
+        const auto& objects = currentScene->getObjectsMutable();
         for (size_t i = 0; i < objects.size(); ++i) {
             try {
-                if (objects[i].parentIndex == -1) {
+                if (objects[i] && !objects[i]->fromInclude && objects[i]->parentIndex == -1) {
                     renderObjectNode((int)i);
                 }
             } catch (...) {

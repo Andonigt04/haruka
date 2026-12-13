@@ -1,12 +1,12 @@
 #include "backend/backend_loader.h"
 #include "plugins/plugin_manager.h"   // hostImGuiAbi
 
-#include <dlfcn.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include "os/os.h"   // last: <windows.h> on Windows
 
 namespace fs = std::filesystem;
 
@@ -16,13 +16,12 @@ std::vector<std::string> BackendLoader::candidates(const std::string& engineBack
     if (!engineBackend.empty()) out.push_back(engineBackend);
 
     std::error_code ec;
-    const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
-    if (!ec) {
-        const fs::path dir = exe.parent_path() / "backends";
+    if (const fs::path exeDir = editor_os::exeDir(); !exeDir.empty()) {
+        const fs::path dir = exeDir / "backends";
         std::vector<std::string> here;
         if (fs::is_directory(dir, ec))
             for (const auto& f : fs::directory_iterator(dir, ec))
-                if (f.is_regular_file(ec) && f.path().extension() == ".so") here.push_back(f.path().string());
+                if (f.is_regular_file(ec) && f.path().extension() == editor_os::sharedLibraryExtension()) here.push_back(f.path().string());
         std::sort(here.begin(), here.end());
         out.insert(out.end(), here.begin(), here.end());
     }
@@ -32,25 +31,24 @@ std::vector<std::string> BackendLoader::candidates(const std::string& engineBack
 std::unique_ptr<IEngineBackend> BackendLoader::loadFile(const std::string& path, std::string& error) {
     // RTLD_NOW: un símbolo que falta (otra versión del editor, del motor o de ImGui) falla AQUÍ con
     // su nombre, no a mitad de un frame. RTLD_LOCAL: el backend no ensucia el espacio global.
-    void* h = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    void* h = editor_os::openLibrary(path);
     if (!h) {
-        const char* e = dlerror();
-        error = e ? e : "dlopen failed";
+        error = editor_os::lastLibraryError();
         return nullptr;
     }
-    const auto* api = static_cast<const int*>(dlsym(h, HARUKA_EDITOR_BACKEND_API_SYMBOL));
-    auto create = reinterpret_cast<HarukaEditorBackendCreateFn>(dlsym(h, HARUKA_EDITOR_BACKEND_CREATE_SYMBOL));
+    const auto* api = static_cast<const int*>(editor_os::librarySymbol(h, HARUKA_EDITOR_BACKEND_API_SYMBOL));
+    auto create = reinterpret_cast<HarukaEditorBackendCreateFn>(editor_os::librarySymbol(h, HARUKA_EDITOR_BACKEND_CREATE_SYMBOL));
     if (!api || !create) {
         error = std::string("not an editor backend (missing ") +
                 (!api ? HARUKA_EDITOR_BACKEND_API_SYMBOL : HARUKA_EDITOR_BACKEND_CREATE_SYMBOL) + ")";
-        dlclose(h);
+        editor_os::closeLibrary(h);
         return nullptr;
     }
     if (*api != HARUKA_EDITOR_BACKEND_API_VERSION) {
         // Antes de llamar a NADA: con otra versión, las posiciones de la vtable no son las nuestras.
         error = "backend contract v" + std::to_string(*api) + ", the editor is v" +
                 std::to_string(HARUKA_EDITOR_BACKEND_API_VERSION);
-        dlclose(h);
+        editor_os::closeLibrary(h);
         return nullptr;
     }
 
@@ -64,7 +62,7 @@ std::unique_ptr<IEngineBackend> BackendLoader::loadFile(const std::string& path,
     }
     if (!b) {
         if (error.empty()) error = msg[0] ? msg : "create returned nullptr";
-        dlclose(h);
+        editor_os::closeLibrary(h);
         return nullptr;
     }
     // `h` se queda abierto a propósito (ver la cabecera): el backend vive en ese código.

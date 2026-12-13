@@ -88,7 +88,7 @@ public:
     virtual std::string defaultDocument(const std::string& root) const { (void)root; return {}; }
 
     // ── Documentos ───────────────────────────────────────────────────────────────────────────────
-    /// Filtro del diálogo de abrir, al estilo de NFD ("scene,prefab").
+    /// Filtro del diálogo de abrir: extensiones sin punto, "," dentro de un filtro y ";" entre filtros ("scene,prefab"; ver os/file_dialog.h).
     virtual std::string documentFilter() const { return {}; }
     /// Ruta propuesta en "Guardar como" sin documento ("scenes/Untitled.scene").
     virtual std::string untitledDocument() const { return {}; }
