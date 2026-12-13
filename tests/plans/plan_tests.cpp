@@ -2745,12 +2745,13 @@ static void testRoads() {
         }
     std::printf("  roads: %zu stones · %zu bed pieces · %zu cut\n", stones.size(), bed, cut);
     CHECK(cut > 0, "the street's pieces are cut at the avenue");
-    // The street's stones never enter the avenue's band (beyond a centimetre).
+    // The street's stones never enter the avenue's FIELD (beyond a centimetre). Its own field does run on over the
+    // avenue's kerb (1.2 m) where it enters: the kerb opens there (13-12, testRoadJunctions).
     bool inside = false;
     for (const Poly& q : stones)
         if (roads[q.road].id == 2)
-            for (const Vec2& v : q.pts) if (std::abs(v.y) < 9.0 - 0.01 && std::abs(v.x) < 60.0) inside = true;
-    CHECK(!inside, "no stone of the street lies in the avenue");
+            for (const Vec2& v : q.pts) if (std::abs(v.y) < 9.0 - 1.2 - 0.01 && std::abs(v.x) < 60.0) inside = true;
+    CHECK(!inside, "no stone of the street lies in the avenue's field");
     // Sample the ground: under at most one stone anywhere; the bend's band is covered (stones + joints) with no gap.
     auto contains = [](const std::vector<Vec2>& poly, const Vec2& v) {
         bool in = false;
@@ -2786,8 +2787,180 @@ static void testRoads() {
     const auto sz = std::filesystem::file_size(f);
     size_t want = 20 + 4 * roads[1].S.size() + 24 * roads[1].mats.size();
     for (const RoadPiece& pc : roads[1].pieces) want += 4 + (pc.rect ? 16 : 8 * pc.poly.size());
-    CHECK(sz == want, "path-pieces file: header, path, materials, pieces");
+    if (!roads[1].ground.empty()) { want += 4; for (const auto& g : roads[1].ground) want += 4 + 8 * g.size(); }   // version 2
+    CHECK(sz == want, "path-pieces file: header, path, materials, pieces (and its junction ground)");
     std::filesystem::remove(f);
+}
+
+// ROAD JUNCTIONS, CORNER RADII, ROUNDABOUTS (13-12, Andoni: "quiero poder modificar fácilmente el ancho y la curvatura además
+// de rotondas e intersecciones"). Measured on the stones the game lays (`outline` of every piece, plan coordinates):
+//   · a T (a street ending on an avenue) gives 2 curb returns, an X (crossing it) 4, where the field edges meet, of the
+//     street's `junctionRadius`; the corner's field is paved up to the arc, the arc's kerb is there, inside it nothing;
+//   · the avenue's kerb OPENS where the street enters (the street's field runs on) and stays on the far side;
+//   · no two stones overlap anywhere; each corner is ground for the game (HPP version 2);
+//   · a point's own radius turns that corner with it (default: as round as its segments allow);
+//   · a roundabout's ring is its circle, laid before wider roads, and the roads that reach it meet it in corners.
+static bool inPoly(const std::vector<Vec2>& poly, const Vec2& v) {
+    bool in = false;
+    for (size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+        if (((poly[i].y > v.y) != (poly[j].y > v.y)) && (v.x < (poly[j].x - poly[i].x) * (v.y - poly[i].y) / (poly[j].y - poly[i].y) + poly[i].x)) in = !in;
+    return in;
+}
+struct StoneSet {
+    struct Poly { std::vector<Vec2> pts; size_t road; uint8_t mat; Vec2 lo, hi; };
+    std::vector<Poly> stones;
+    explicit StoneSet(const std::vector<RoadLayout>& roads) {
+        for (size_t ri = 0; ri < roads.size(); ++ri)
+            for (const RoadPiece& pc : roads[ri].pieces) {
+                if (pc.mat == 0) continue;
+                Poly q; q.pts = roads[ri].outline(pc); q.road = ri; q.mat = pc.mat;
+                q.lo = q.hi = q.pts[0];
+                for (const Vec2& v : q.pts) { q.lo.x = std::min(q.lo.x, v.x); q.lo.y = std::min(q.lo.y, v.y); q.hi.x = std::max(q.hi.x, v.x); q.hi.y = std::max(q.hi.y, v.y); }
+                stones.push_back(std::move(q));
+            }
+    }
+    // The stones over v (road, mat).
+    std::vector<std::pair<size_t, uint8_t>> at(const Vec2& v) const {
+        std::vector<std::pair<size_t, uint8_t>> out;
+        for (const Poly& q : stones)
+            if (v.x >= q.lo.x && v.x <= q.hi.x && v.y >= q.lo.y && v.y <= q.hi.y && inPoly(q.pts, v)) out.push_back({ q.road, q.mat });
+        return out;
+    }
+};
+
+static void testRoadJunctions() {
+    Plan p = roadPlan();
+    // Avenue 18 m (kerb 1.2: field edge at 7.8), a street 12 m ending ON it (T, kerb: field edge 4.8, return radius 6) and
+    // a lane 10 m crossing it without kerb (X, radius 5).
+    Element av; av.id = 1; av.kind = Kind::Line; av.pts = { { -80, 0 }, { 80, 0 } }; av.thickness = 18; av.material = "flagstone";
+    av.data["road"] = "principal"; av.data["edge"] = "setts";
+    Element st; st.id = 2; st.kind = Kind::Line; st.pts = { { 0, -60 }, { 0, 0 } }; st.thickness = 12; st.material = "flagstone";
+    st.data["road"] = "urbana"; st.data["edge"] = "setts";
+    Element ln; ln.id = 3; ln.kind = Kind::Line; ln.pts = { { 45, -50 }, { 45, 50 } }; ln.thickness = 10; ln.material = "flagstone";
+    ln.data["road"] = "general"; ln.data["junctionRadius"] = "5";
+    p.levels[0].elements = { st, av, ln };
+    const std::vector<RoadLayout> roads = layoutRoads(p, p.levels[0]);
+    CHECK(roads.size() == 3 && roads[0].id == 1, "junctions: the avenue is laid first");
+    if (roads.size() != 3) return;
+    const std::vector<RoadJunctionCorner> js = roadJunctions(roads);
+    int tCorners = 0, xCorners = 0;
+    double worstQ = 0.0;
+    for (const RoadJunctionCorner& j : js) {
+        if (roads[j.minor].id == 2) {
+            ++tCorners;
+            worstQ = std::max(worstQ, length(j.Q - Vec2{ j.Q.x > 0 ? 4.8 : -4.8, -7.8 }));
+            worstQ = std::max(worstQ, std::abs(j.radius - 6.0));
+        }
+        if (roads[j.minor].id == 3) ++xCorners;
+    }
+    std::printf("  junctions: T %d corners · X %d corners · |Q - expected|, |R - 6| max %.4f m\n", tCorners, xCorners, worstQ);
+    CHECK(tCorners == 2, "a street ending on an avenue: two curb returns");
+    CHECK(xCorners == 4, "a lane crossing it: four");
+    CHECK(worstQ < 1e-3, "the returns start where the field edges cross, of the street's radius");
+
+    const StoneSet S(roads);
+    // No two stones overlap; the T's corners: paved field up to the arc, its kerb on the arc, nothing inside.
+    int twice = 0, samples = 0;
+    for (double x = -59.7; x < 60; x += 0.29)
+        for (double y = -40.3; y < 20; y += 0.31) { ++samples; if (S.at({ x, y }).size() > 1) ++twice; }
+    int fieldIn = 0, fieldCov = 0, kerbIn = 0, kerbCov = 0, holeIn = 0, holeHit = 0;
+    for (const RoadJunctionCorner& j : js) {
+        if (roads[j.minor].id != 2) continue;
+        const std::vector<Vec2> fieldPoly = junctionField(j);
+        for (double x = j.Q.x - 12; x < j.Q.x + 12; x += 0.13)
+            for (double y = j.Q.y - 12; y < j.Q.y + 12; y += 0.17) {
+                const Vec2 v{ x, y };
+                const double dc = length(v - j.C);
+                const bool inQuad = inPoly({ j.Q, j.T1, j.C, j.T2 }, v);
+                if (!inQuad) continue;
+                const auto at = S.at(v);
+                if (dc > j.radius + 0.05 && inPoly(fieldPoly, v)) { ++fieldIn; if (at.size() == 1) ++fieldCov; }
+                else if (dc < j.radius - 0.1 && dc > j.radius - j.kerb + 0.1) { ++kerbIn; if (at.size() == 1 && at[0].second >= 2) ++kerbCov; }
+                else if (dc < j.radius - j.kerb - 0.1) { ++holeIn; if (!at.empty()) ++holeHit; }
+            }
+    }
+    // The avenue's kerb at the street's mouth (|x| < 4.5, between its field edge and its side) is gone: the street's
+    // field is there. On the far side (y > 7.8) it stays.
+    int mouth = 0, mouthAvKerb = 0, mouthStreetField = 0, far = 0, farKerb = 0;
+    for (double x = -4.4; x < 4.4; x += 0.11)
+        for (double y = -8.95; y < -7.85; y += 0.07) {
+            ++mouth;
+            for (const auto& [ri, m] : S.at({ x, y })) {
+                if (roads[ri].id == 1 && m == 2) ++mouthAvKerb;
+                if (roads[ri].id == 2 && m == 1) ++mouthStreetField;
+            }
+        }
+    for (double x = -4.4; x < 4.4; x += 0.11)
+        for (double y = 7.85; y < 8.95; y += 0.07) { ++far; for (const auto& [ri, m] : S.at({ x, y })) if (roads[ri].id == 1 && m == 2) ++farKerb; }
+    std::printf("  junctions: %d/%d samples under two stones · corner field %.1f %% of %d · arc kerb %.1f %% · inside the arc %d of %d hit\n",
+                twice, samples, fieldIn ? 100.0 * fieldCov / fieldIn : 0.0, fieldIn, kerbIn ? 100.0 * kerbCov / kerbIn : 0.0, holeHit, holeIn);
+    std::printf("  junctions: mouth: avenue kerb %d · street field %d of %d · far side kerb %d of %d\n", mouthAvKerb, mouthStreetField, mouth, farKerb, far);
+    CHECK(twice == 0, "no two stones overlap at the junctions");
+    CHECK(fieldIn > 500 && fieldCov > 0.95 * fieldIn, "each corner is paved up to its arc (only joints show)");
+    CHECK(kerbIn > 100 && kerbCov > 0.9 * kerbIn, "the kerb follows the arc");
+    CHECK(holeIn > 100 && holeHit == 0, "inside the arc nothing is laid (the corner of the block)");
+    CHECK(mouthAvKerb == 0 && mouthStreetField > 0.9 * mouth, "the avenue's kerb opens where the street enters; the street's field runs on");
+    CHECK(farKerb > 0.9 * far, "the avenue's kerb stays on the far side");
+    // Ground to level: one quadrilateral per corner, in the minor's file (version 2).
+    size_t gT = 0, gX = 0;
+    for (const RoadLayout& r : roads) { if (r.id == 2) gT = r.ground.size(); if (r.id == 3) gX = r.ground.size(); }
+    CHECK(gT == 2 && gX == 4, "each corner is ground for the game to level");
+    {
+        const RoadLayout& r = roads[1].id == 2 ? roads[1] : roads[2];
+        const std::string f = (std::filesystem::temp_directory_path() / "haruka_road_junction.hpp").string();
+        CHECK(writeRoadPieces(r, 1.0, f), "a road with junction ground is written");
+        size_t want = 20 + 4 * r.S.size() + 24 * r.mats.size() + 4;
+        for (const RoadPiece& pc : r.pieces) want += 4 + (pc.rect ? 16 : 8 * pc.poly.size());
+        for (const auto& g : r.ground) want += 4 + 8 * g.size();
+        CHECK(std::filesystem::file_size(f) == want, "path-pieces version 2: pieces, then the ground");
+        std::filesystem::remove(f);
+    }
+
+    // CORNER RADII: one corner of a bend set to 5 m, the other left as round as it goes; then back.
+    {
+        Element b; b.kind = Kind::Line; b.thickness = 8; b.data["road"] = "urbana";
+        b.pts = { { 0, 0 }, { 40, 0 }, { 40, 40 }, { 80, 40 } };
+        setRoadCornerRadius(b, 1, 5.0);
+        const std::vector<RoadCorner> c = roadCorners(b);
+        const RoadLayout r = roadAxis(p, b);
+        double d1 = 1e9, d2 = 1e9;
+        for (const Vec2& v : r.axis) { d1 = std::min(d1, length(v - Vec2{ 40, 0 })); d2 = std::min(d2, length(v - Vec2{ 40, 40 })); }
+        const double want1 = 5.0 * (std::sqrt(2.0) - 1.0), want2 = 20.0 * (std::sqrt(2.0) - 1.0);   // 90° corners; max = half of 40
+        std::printf("  corner radii: data '%s' · corner 1 %.2f m (want 5) at %.3f of the point (%.3f) · corner 2 %.2f (max %.2f) at %.3f (%.3f)\n",
+                    b.data["radii"].c_str(), c[1].radius, d1, want1, c[2].radius, c[2].maxRadius, d2, want2);
+        CHECK(std::abs(c[1].radius - 5.0) < 1e-9 && std::abs(d1 - want1) < 0.02, "a point's own radius turns its corner");
+        CHECK(std::abs(c[2].radius - 20.0) < 1e-9 && std::abs(d2 - want2) < 0.02, "the others stay as round as their segments allow");
+        CHECK(length(c[1].mid - Vec2{ 40, 0 }) - c[1].radius * c[1].midDistPerRadius < 1e-9, "its handle sits on the arc's middle");
+        setRoadCornerRadius(b, 1, -1.0);
+        CHECK(!b.data.count("radii") && std::abs(roadCorners(b)[1].radius - 20.0) < 1e-9, "back to the default: the key goes");
+        setRoadCornerRadius(b, 2, 0.0);
+        CHECK(!roadCorners(b)[2].arc, "radius 0: a sharp corner, as drawn");
+    }
+
+    // ROUNDABOUT: a ring of radius 20 (8 m wide) and two roads 10 m reaching it.
+    {
+        Plan q = roadPlan();
+        Element ring; ring.id = 10; ring.kind = Kind::Line; ring.closed = true; ring.thickness = 8; ring.material = "flagstone";
+        ring.pts = roundaboutPoints({ 0, 0 }, 20.0); ring.data["road"] = "urbana"; ring.data["roundabout"] = "1"; ring.data["edge"] = "setts";
+        Element in1; in1.id = 11; in1.kind = Kind::Line; in1.pts = { { 0, -80 }, { 0, -20 } }; in1.thickness = 10; in1.material = "flagstone";
+        in1.data["road"] = "secundaria"; in1.data["edge"] = "setts";
+        Element in2 = in1; in2.id = 12; in2.pts = { { 80, 0 }, { 20, 0 } };
+        q.levels[0].elements = { in1, ring, in2 };
+        const std::vector<RoadLayout> rr = layoutRoads(q, q.levels[0]);
+        double off = 0.0;
+        for (const Vec2& v : rr[0].axis) off = std::max(off, std::abs(length(v) - 20.0));
+        const std::vector<RoadJunctionCorner> rj = roadJunctions(rr);
+        const StoneSet RS(rr);
+        int tw = 0;
+        for (double x = -30.3; x < 40; x += 0.23)
+            for (double y = -40.3; y < 30; y += 0.27) if (RS.at({ x, y }).size() > 1) ++tw;
+        std::printf("  roundabout: ring first %s · off its circle %.4f m · %zu corners · %d samples under two stones\n",
+                    rr[0].id == 10 ? "yes" : "NO", off, rj.size(), tw);
+        CHECK(rr.size() == 3 && rr[0].id == 10, "the ring is laid before the wider roads");
+        CHECK(off < 0.01, "the ring is its circle");
+        CHECK(rj.size() == 4, "each road reaching it meets it in two curb returns");
+        CHECK(tw == 0, "no two stones overlap at the roundabout");
+    }
 }
 
 int main(int argc, char** argv) {
@@ -2816,6 +2989,7 @@ int main(int argc, char** argv) {
     testRealPlans();
     testRealFloors();
     testRoads();
+    testRoadJunctions();
     std::printf("== %d OK · %d FAILED ==\n", g_ok, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <filesystem>
 #include <map>
+#include <unordered_map>
 
 namespace plans {
 
@@ -119,19 +120,14 @@ std::vector<Prim> buildDrawing(const Plan& plan, int level, const DrawOptions& o
             text(formatArea(std::abs(polygonArea(e.pts))), c - Vec2{ 0.0, 1.2 * mmToWorld(2.0, aScale) }, 2.0, 0.0, true, e.id);
         }
     }
-    // 2) Líneas: con grosor, banda cortada por sus huecos; sin grosor, trazo.
-    for (const Element& e : L.elements) {
-        if (e.kind != Kind::Line || (e.pts.size() < 2 && !(isMolding(e) && e.host))) continue;   // a molding on a wall has no points of its own
-        const bool closed = e.closed && e.pts.size() >= 3;
-        if (isRoad(e)) {
-            // A ROAD (plan_roads.h): its paving along the turned axis, the field and the edge bands in their materials,
-            // its two sides drawn. Its pieces the panel draws when zoomed in.
-            const RoadLayout r = roadAxis(plan, e);
-            if (r.axis.size() < 2) continue;
-            const double h = 0.5 * r.width;
-            double ew = r.mats.size() > 2 ? roadEdgeWidth(e) : 0.0;
-            if (r.width <= 3.0 * ew) ew = 0.0;
-            auto strip = [&](double o0, double o1) {
+    // 2a) THE ROADS (plan_roads.h), all of the level's together, as they are laid: their kerb bands, then their fields (a
+    // road's field runs on over an earlier road's kerb where it enters it), then their junction corners (field up to the arc,
+    // the kerb along it), then their sides — cut where another road or a corner takes over — and the corners' arcs.
+    {
+        std::vector<RoadLayout> roads = layoutRoadAxes(plan, L);
+        if (!roads.empty()) {
+            const std::vector<RoadJunctionCorner> js = roadJunctions(roads);
+            auto strip = [](const RoadLayout& r, double o0, double o1) {
                 std::vector<Polygon> out;
                 const size_t m = r.axis.size();
                 for (size_t i = 0; i + 1 < m; i += 24) {
@@ -143,18 +139,79 @@ std::vector<Prim> buildDrawing(const Plan& plan, int level, const DrawOptions& o
                 }
                 return out;
             };
-            fillWith(strip(-h + ew, h - ew), plan.material(e.material.empty() ? std::string("paving") : e.material), e.id, true);
-            if (ew > 0.0) {
-                const Material* em = plan.material(r.mats[2].id);
-                fillWith(strip(-h, -h + ew), em, e.id, true);
-                fillWith(strip(h - ew, h), em, e.id, true);
+            auto elementOf = [&](const RoadLayout& r) -> const Element& { return L.elements[r.element]; };
+            auto fieldMat = [&](const RoadLayout& r) { const Element& e = elementOf(r); return plan.material(e.material.empty() ? std::string("paving") : e.material); };
+            for (const RoadLayout& r : roads)
+                if (r.kerb > 0.0) {
+                    const double h = 0.5 * r.width;
+                    const Material* em = plan.material(r.mats[2].id);
+                    fillWith(strip(r, -h, -h + r.kerb), em, r.id, true);
+                    fillWith(strip(r, h - r.kerb, h), em, r.id, true);
+                }
+            for (const RoadLayout& r : roads) fillWith(strip(r, -r.fieldHalf(), r.fieldHalf()), fieldMat(r), r.id, true);
+            for (const RoadJunctionCorner& j : js) {
+                const RoadLayout& B = roads[j.minor];
+                fillWith({ junctionField(j) }, fieldMat(B), B.id, true);
+                if (j.kerb > 0.0) {
+                    const RoadLayout& K = B.kerb > 0.0 ? B : roads[j.major];
+                    fillWith({ junctionKerb(j) }, plan.material(K.mats[2].id), B.id, true);
+                }
             }
-            std::vector<Vec2> left, right;
-            for (size_t k = 0; k < r.axis.size(); ++k) { left.push_back(r.axis[k] + r.normal[k] * h); right.push_back(r.axis[k] - r.normal[k] * h); }
-            stroke(left, kThin, ink, e.id);
-            stroke(right, kThin, ink, e.id);
-            continue;
+            // The sides: a point drops where another road's band or a junction corner covers it (segments by cells).
+            constexpr double kCell = 32.0;
+            double maxHalf = 0.0;
+            for (const RoadLayout& r : roads) maxHalf = std::max(maxHalf, 0.5 * r.width);
+            auto cellKey = [](int64_t x, int64_t y) { return ((uint64_t)(uint32_t)x << 32) | (uint32_t)y; };
+            std::unordered_map<uint64_t, std::vector<std::pair<uint32_t, uint32_t>>> segs;
+            for (size_t k = 0; k < roads.size(); ++k)
+                for (size_t i = 0; i + 1 < roads[k].axis.size(); ++i) {
+                    const Vec2 a = roads[k].axis[i], b = roads[k].axis[i + 1];
+                    for (int64_t x = (int64_t)std::floor(std::min(a.x, b.x) / kCell); x <= (int64_t)std::floor(std::max(a.x, b.x) / kCell); ++x)
+                        for (int64_t y = (int64_t)std::floor(std::min(a.y, b.y) / kCell); y <= (int64_t)std::floor(std::max(a.y, b.y) / kCell); ++y)
+                            segs[cellKey(x, y)].push_back({ (uint32_t)k, (uint32_t)i });
+                }
+            auto covered = [&](size_t self, const Vec2& v) {
+                for (int64_t x = (int64_t)std::floor((v.x - maxHalf) / kCell); x <= (int64_t)std::floor((v.x + maxHalf) / kCell); ++x)
+                    for (int64_t y = (int64_t)std::floor((v.y - maxHalf) / kCell); y <= (int64_t)std::floor((v.y + maxHalf) / kCell); ++y) {
+                        const auto it = segs.find(cellKey(x, y));
+                        if (it == segs.end()) continue;
+                        for (const auto& [k, i] : it->second) {
+                            if (k == self) continue;
+                            const RoadLayout& A = roads[k];
+                            if (distToSegment(v, A.axis[i], A.axis[i + 1]) < 0.5 * A.width - 1e-3) return true;
+                        }
+                    }
+                for (const RoadJunctionCorner& j : js)
+                    if ((j.major == self || j.minor == self) && pointInPolygon(v, { j.Q, j.T1, j.C, j.T2 })) return true;
+                return false;
+            };
+            for (size_t ri = 0; ri < roads.size(); ++ri) {
+                const RoadLayout& r = roads[ri];
+                for (const double sd : { 1.0, -1.0 }) {
+                    std::vector<Vec2> run;
+                    auto flush = [&]() { if (run.size() >= 2) stroke(run, kThin, ink, r.id); run.clear(); };
+                    for (size_t k = 0; k < r.axis.size(); ++k) {
+                        const Vec2 v = r.axis[k] + r.normal[k] * (sd * 0.5 * r.width);
+                        if (covered(ri, v)) flush(); else run.push_back(v);
+                    }
+                    flush();
+                }
+            }
+            for (const RoadJunctionCorner& j : js) {
+                const double rr = j.radius - j.kerb;   // the paving's edge: the kerb's outer side
+                if (rr <= 0.0) continue;
+                std::vector<Vec2> arc;
+                const std::vector<Vec2> f = junctionField(j, 2.0);
+                for (size_t k = 1; k < f.size(); ++k) arc.push_back(j.C + (f[k] - j.C) * (rr / j.radius));
+                stroke(arc, kThin, ink, roads[j.minor].id);
+            }
         }
+    }
+    // 2) Líneas: con grosor, banda cortada por sus huecos; sin grosor, trazo.
+    for (const Element& e : L.elements) {
+        if (e.kind != Kind::Line || (e.pts.size() < 2 && !(isMolding(e) && e.host))) continue;   // a molding on a wall has no points of its own
+        const bool closed = e.closed && e.pts.size() >= 3;
+        if (isRoad(e)) continue;   // drawn above, all the level's roads together (their junctions)
         if (e.thickness > 0.0) {
             const auto it = openingsOf.find(e.id);
             const Band band = lineBand(e, it == openingsOf.end() ? std::vector<const Element*>{} : it->second);

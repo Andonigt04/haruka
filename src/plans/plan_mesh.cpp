@@ -1518,6 +1518,20 @@ void roadMesh(Mesh& m, const Plan& plan, int level, const Element& e, const Mesh
         for (const Polygon& p : roadStrip(r, -h, -h + ew)) horizontalFace(m, edge, p, z, true);
         for (const Polygon& p : roadStrip(r, h - ew, h)) horizontalFace(m, edge, p, z, true);
     }
+    // Its JUNCTION CORNERS (it is the later road there): the field up to the arc, the kerb along it — a hair above the
+    // bands they meet.
+    const std::vector<RoadLayout> roads = layoutRoadAxes(plan, plan.levels[(size_t)level]);
+    size_t self = roads.size();
+    for (size_t k = 0; k < roads.size(); ++k) if (roads[k].id == e.id) self = k;
+    if (self == roads.size()) return;
+    for (const RoadJunctionCorner& j : roadJunctions(roads)) {
+        if (j.minor != self) continue;
+        horizontalFace(m, field, junctionField(j), z + 0.005, true);
+        if (j.kerb > 0.0) {
+            const RoadLayout& K = roads[self].kerb > 0.0 ? roads[self] : roads[j.major];
+            horizontalFace(m, useMaterial(m, plan, K.mats[2].id, opt), junctionKerb(j), z + 0.005, true);
+        }
+    }
 }
 
 Mesh elementMesh(const Plan& plan, int level, const Element& e, const MeshOptions& opt) {

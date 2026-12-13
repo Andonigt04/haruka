@@ -646,41 +646,72 @@ GameExportResult exportForGame(const Plan& plan, const std::string& planPath, co
                     runs.push_back({ i == 0 ? 0.0 : 0.5 * (SS[i] + SS[i + 1]), i + 2 == n ? totalLen : 0.5 * (SS[i + 1] + SS[i + 2]), pts });
                     if (i + 2 >= n) break;
                 }
+            // ⚠️ IN TILES (13-12, the hitches when turning in the capital): a model's level of detail is chosen by the size on
+            // screen of its WHOLE sphere, so a run as one model (a 1.5 km quay, a 258 m-high run of the Cylinder) was drawn
+            // stone by stone always, its far end included. Each run is cut into tiles of about `kTileM`, along it and up
+            // it, each a model with its levels and its origin in its middle (its sphere is its own size). Along, the cuts
+            // fall on whole pieces from the run's start (the bond goes on); up, on an even number of courses (the same
+            // course parity); never in a corner's mitre nor through an opening.
+            constexpr double kTileM = 48.0;
+            const Material* mt = plan.material(e.material);
+            static const std::vector<Material> kDefMats = defaultMaterials();
+            if (!mt) for (const Material& d : kDefMats) if (d.id == e.material) { mt = &d; break; }
+            const bool laid = mt && mt->unit.laid();
+            const double H = e.height > 0.0 ? e.height : L.height;
+            std::vector<const Element*> ops;
+            for (const Element& o : L.elements) if (o.kind == Kind::Opening && o.host == e.id && o.width > 0.0) ops.push_back(&o);
+            auto opTop = [&](const Element& o) {   // the top of an opening, its head's rise included
+                const double w = o.width, rise = o.head == "arch" ? 0.5 * w : o.head == "pointed" ? w * std::sqrt(3.0) * 0.5 : 0.0;
+                return std::min(H, (o.height > 0.0 ? o.base + o.height : H) + rise);
+            };
+            // The bands up the wall: [bands[k], bands[k+1]).
+            std::vector<double> bands = { 0.0 };
+            {
+                const double rowH = laid ? H / std::max(1, (int)std::llround(H / mt->unit.height)) : 0.0;
+                const double step = laid ? 2.0 * rowH * std::max(1.0, std::floor(kTileM / (2.0 * rowH))) : kTileM;
+                const double grid = laid ? 2.0 * rowH : 1.0;
+                for (double c = step; c < H - 0.5 * step; ) {
+                    double cut = c;
+                    for (bool moved = true; moved;) {   // above every opening it would cross
+                        moved = false;
+                        for (const Element* o : ops)
+                            if (cut > o->base - 0.05 && cut < opTop(*o) + 0.05) { cut = std::ceil((opTop(*o) + 0.05) / grid) * grid; moved = true; }
+                    }
+                    if (cut >= H - 0.25 * step) break;
+                    if (cut > bands.back() + 1e-6) bands.push_back(cut);
+                    c = cut + step;
+                }
+                bands.push_back(H);
+            }
             for (size_t ri = 0; ri < runs.size(); ++ri) {
                 const Run& run = runs[ri];
-                const Vec2 o0 = run.pts.front();
-                Plan rp;
-                rp.name = (e.name.empty() ? "wall" : e.name) + " " + std::to_string(ri);
-                rp.materials = plan.materials;
-                rp.levels.resize(1);
-                rp.levels[0].height = e.height > 0.0 ? e.height : L.height;
-                Element w = e;
-                w.id = 1;
-                w.closed = false;
-                w.data.clear();
-                w.pts.clear();
-                for (const Vec2& v : run.pts) w.pts.push_back(v - o0);   // the plan's axes, from its start
-                rp.levels[0].elements.push_back(w);
-                // Its openings: every one that reaches into this run (a gate on a joint is cut in both runs; on a
-                // closed line the one at the seam is reached through ±the length).
-                for (const Element& o : L.elements) {
-                    if (o.kind != Kind::Opening || o.host != e.id) continue;
-                    for (const double shift : { 0.0, totalLen, -totalLen }) {
-                        if (shift != 0.0 && !closed) continue;
-                        const double at = o.along + shift - run.s0, hw = 0.5 * o.width;
-                        if (at + hw <= 0.0 || at - hw >= run.s1 - run.s0) continue;
-                        Element oc = o;
-                        oc.id = (uint32_t)rp.levels[0].elements.size() + 1;
-                        oc.host = 1;
-                        oc.along = at;
-                        rp.levels[0].elements.push_back(oc);
-                    }
+                // Along the run: its corners (lengths from its start) and where the tiles end.
+                std::vector<double> cum = { 0.0 };
+                for (size_t k = 0; k + 1 < run.pts.size(); ++k) cum.push_back(cum.back() + length(run.pts[k + 1] - run.pts[k]));
+                const double Lr = cum.back();
+                const double stepA = laid ? mt->unit.len * std::max(1.0, std::round(kTileM / mt->unit.len)) : kTileM;
+                const double mitre = 1.5 * e.thickness + 1.0;
+                std::vector<double> cuts = { 0.0 };
+                for (double t = stepA; t < Lr - 0.25 * stepA; t += stepA) {
+                    bool ok = t - cuts.back() > 0.25 * stepA;
+                    for (size_t k = 1; ok && k + 1 < cum.size(); ++k) if (std::abs(t - cum[k]) < mitre) ok = false;
+                    for (const Element* o : ops)
+                        for (const double shift : { 0.0, totalLen, -totalLen }) {
+                            const double at = o->along + shift - run.s0;
+                            if (ok && t > at - 0.5 * o->width - 0.3 && t < at + 0.5 * o->width + 0.3) ok = false;
+                        }
+                    if (ok) cuts.push_back(t);
                 }
-                char key[64];
-                std::snprintf(key, sizeof key, "site_%u_%zu", e.id, ri);
-                const int mi = build(rp, (fs::path(planAbs).parent_path() / (stem + "_" + key + ".plan")).string());
-                if (mi < 0) continue;
-                const Vec2 ma = toMap(o0.x, o0.y);
+                cuts.push_back(Lr);
+                auto pointAt = [&](double t) {
+                    for (size_t k = 0; k + 1 < cum.size(); ++k)
+                        if (t <= cum[k + 1] || k + 2 == cum.size()) {
+                            const double f = cum[k + 1] > cum[k] ? (t - cum[k]) / (cum[k + 1] - cum[k]) : 0.0;
+                            return run.pts[k] + (run.pts[k + 1] - run.pts[k]) * std::clamp(f, 0.0, 1.0);
+                        }
+                    return run.pts.back();
+                };
+                // Its ground: `data.ground`, or the median of the plan's along the run (the same for all its tiles).
                 double ground = 0.0;
                 if (gd != e.data.end()) ground = std::strtod(gd->second.c_str(), nullptr);
                 else {
@@ -690,16 +721,60 @@ GameExportResult exportForGame(const Plan& plan, const std::string& planPath, co
                     std::sort(gs.begin(), gs.end());
                     ground = gs[gs.size() / 2];
                 }
-                const W3 dir = onSphere(ma);
-                W3 E, N;
-                tangentFrame(dir, E, N);
-                json o = { { "name", stem + "/site/" + (e.name.empty() ? std::to_string(e.id) : e.name) + "#" + std::to_string(ri) },
-                           { "template", "m/" + models[(size_t)mi].name },
-                           { "position", pos3(PC + dir * (R + ground)) }, { "orientation", quat4(frameQuat(h, E, N, dir)) } };
-                if (std::abs(S - 1.0) > 1e-12) o["scale"] = { S, S, S };
-                objs.push_back(std::move(o));
-                ++r.objects;
-                for (size_t k = 0; k < 3 && k < lods.size(); ++k) r.triangles[k] += models[(size_t)mi].tris[std::min(k, models[(size_t)mi].tris.size() - 1)];
+                for (size_t ti = 0; ti + 1 < cuts.size(); ++ti) {
+                    const double ta = cuts[ti], tb = cuts[ti + 1];
+                    std::vector<Vec2> pts = { pointAt(ta) };
+                    for (size_t k = 1; k + 1 < cum.size(); ++k) if (cum[k] > ta + 1e-9 && cum[k] < tb - 1e-9) pts.push_back(run.pts[k]);
+                    pts.push_back(pointAt(tb));
+                    const Vec2 o0 = pointAt(0.5 * (ta + tb));   // its origin: its middle
+                    for (size_t bi = 0; bi + 1 < bands.size(); ++bi) {
+                        const double b0 = bands[bi], b1 = bands[bi + 1];
+                        Plan rp;
+                        rp.name = (e.name.empty() ? "wall" : e.name) + " " + std::to_string(ri) + "." + std::to_string(ti) + "." + std::to_string(bi);
+                        rp.materials = plan.materials;
+                        rp.levels.resize(1);
+                        rp.levels[0].height = b1 - b0;
+                        Element w = e;
+                        w.id = 1;
+                        w.closed = false;
+                        w.data.clear();
+                        w.pts.clear();
+                        w.height = b1 - b0;
+                        for (const Vec2& v : pts) w.pts.push_back(v - o0);   // the plan's axes, from its middle
+                        rp.levels[0].elements.push_back(w);
+                        // Its openings: every one inside this tile and band (the cuts go round them; on a closed line the
+                        // one at the seam is reached through ±the length).
+                        for (const Element* o : ops) {
+                            if (!(o->base < b1 - 1e-6 && opTop(*o) > b0 + 1e-6)) continue;
+                            for (const double shift : { 0.0, totalLen, -totalLen }) {
+                                if (shift != 0.0 && !closed) continue;
+                                const double at = o->along + shift - run.s0 - ta, hw = 0.5 * o->width;
+                                if (at + hw <= 0.0 || at - hw >= tb - ta) continue;
+                                Element oc = *o;
+                                oc.id = (uint32_t)rp.levels[0].elements.size() + 1;
+                                oc.host = 1;
+                                oc.along = at;
+                                oc.base = o->base - b0;
+                                rp.levels[0].elements.push_back(oc);
+                            }
+                        }
+                        char key[96];
+                        std::snprintf(key, sizeof key, "site_%u_%zu_%zu_%zu", e.id, ri, ti, bi);
+                        const int mi = build(rp, (fs::path(planAbs).parent_path() / (stem + "_" + key + ".plan")).string());
+                        if (mi < 0) continue;
+                        const W3 dir = onSphere(toMap(o0.x, o0.y));
+                        W3 E, N;
+                        tangentFrame(dir, E, N);
+                        json o = { { "name", stem + "/site/" + (e.name.empty() ? std::to_string(e.id) : e.name) + "#" + std::to_string(ri) + "." +
+                                             std::to_string(ti) + "." + std::to_string(bi) },
+                                   { "template", "m/" + models[(size_t)mi].name },
+                                   { "position", pos3(PC + dir * (R + ground + S * b0)) }, { "orientation", quat4(frameQuat(h, E, N, dir)) } };
+                        if (std::abs(S - 1.0) > 1e-12) o["scale"] = { S, S, S };
+                        objs.push_back(std::move(o));
+                        ++r.objects;
+                        for (size_t k = 0; k < 3 && k < lods.size(); ++k) r.triangles[k] += models[(size_t)mi].tris[std::min(k, models[(size_t)mi].tris.size() - 1)];
+                    }
+                }
             }
         }
     }

@@ -14,5 +14,6 @@ Terminal=false
 Categories=Development;IDE;
 Keywords=game;engine;editor;3d;haruka;
 StartupNotify=true
-StartupWMClass=Haruka Editor
+# = the window's app id (SDL_SetAppMetadata in src/editor_app.cpp) and this file's name: the window goes on the pinned icon.
+StartupWMClass=haruka-editor
 MimeType=application/x-haruka-project;

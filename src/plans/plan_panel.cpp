@@ -34,11 +34,11 @@ constexpr ImU32 kDraft = IM_COL32(220, 90, 30, 255);
 ImU32 col32(uint32_t rgb, int a = 255) { return IM_COL32((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF, a); }
 
 const char* toolLabel(int t) {
-    static const char* names[] = { "Select (V)", "Line (L)", "Outline (P)", "Rectangle (R)", "Opening (H)", "Point (O)", "Text (T)", "Dimension (D)", "Reference (E)", "Measure (M)", "Road (K)" };
+    static const char* names[] = { "Select (V)", "Line (L)", "Outline (P)", "Rectangle (R)", "Opening (H)", "Point (O)", "Text (T)", "Dimension (D)", "Reference (E)", "Measure (M)", "Road (K)", "Roundabout (U)" };
     return names[t];
 }
 const char* toolShort(int t) {
-    static const char* names[] = { "Select", "Line", "Outline", "Rectangle", "Opening", "Point", "Text", "Dimension", "Reference", "Measure", "Road" };
+    static const char* names[] = { "Select", "Line", "Outline", "Rectangle", "Opening", "Point", "Text", "Dimension", "Reference", "Measure", "Road", "Roundabout" };
     return names[t];
 }
 
@@ -820,6 +820,7 @@ void PlanPanel::finishDraft(bool closeIt) {
         e.data["road"] = kinds[std::clamp(toolRoadKind, 0, 3)];
         if (!toolRoadEdge.empty()) { e.data["edge"] = toolRoadEdge; e.data["edgeWidth"] = std::to_string(toolRoadEdgeWidth); }
         if (toolRoadRadius > 0.0) e.data["radius"] = std::to_string(toolRoadRadius);
+        if (toolRoadJunctionRadius > 0.0) e.data["junctionRadius"] = std::to_string(toolRoadJunctionRadius);
         selection = { addElement(e) };
     }
     draft.clear();
@@ -913,6 +914,23 @@ void PlanPanel::clickTool(const Vec2& p, bool doubleClick) {
         selection = { addElement(e) };
         break;
     }
+    case Tool::Roundabout: {
+        // First click: the centre; the second: the ring's radius (to its axis).
+        if (draft.empty()) { draft.push_back(p); break; }
+        const double R = length(p - draft[0]);
+        if (R < 0.5 * toolRoadWidth + 1.0) { setStatus("The ring is narrower than its own road: click farther from the centre"); break; }
+        static const char* kinds[] = { "principal", "secundaria", "general", "urbana" };
+        Element e;
+        e.kind = Kind::Line; e.closed = true; e.name = "Roundabout";
+        e.pts = roundaboutPoints(draft[0], R);
+        e.thickness = std::max(1.0, toolRoadWidth); e.material = toolRoadMaterial;
+        e.data["road"] = kinds[std::clamp(toolRoadKind, 0, 3)];
+        e.data["roundabout"] = "1";
+        if (!toolRoadEdge.empty()) { e.data["edge"] = toolRoadEdge; e.data["edgeWidth"] = std::to_string(toolRoadEdgeWidth); }
+        draft.clear();
+        selection = { addElement(e) };
+        break;
+    }
     case Tool::Measure: {
         if (draft.size() >= 2) draft.clear();
         draft.push_back(p);
@@ -948,7 +966,7 @@ void PlanPanel::handleShortcuts() {
     struct K { ImGuiKey k; Tool t; };
     const K keys[] = { { ImGuiKey_V, Tool::Select }, { ImGuiKey_L, Tool::Line }, { ImGuiKey_P, Tool::Outline }, { ImGuiKey_R, Tool::Rect },
                        { ImGuiKey_H, Tool::Opening }, { ImGuiKey_O, Tool::Point }, { ImGuiKey_T, Tool::Text }, { ImGuiKey_D, Tool::Dimension },
-                       { ImGuiKey_E, Tool::Ref }, { ImGuiKey_M, Tool::Measure }, { ImGuiKey_K, Tool::Road } };
+                       { ImGuiKey_E, Tool::Ref }, { ImGuiKey_M, Tool::Measure }, { ImGuiKey_K, Tool::Road }, { ImGuiKey_U, Tool::Roundabout } };
     for (const K& k : keys)
         if (ImGui::IsKeyPressed(k.k, false)) { if (tool != k.t) { finishDraft(false); cancelDraft(); } tool = k.t; }
     if (ImGui::IsKeyPressed(ImGuiKey_F, false)) fitView();
@@ -1088,7 +1106,7 @@ void PlanPanel::drawMenuBar() {
 }
 
 void PlanPanel::drawToolbar() {
-    for (int t = 0; t <= (int)Tool::Road; ++t) {
+    for (int t = 0; t <= (int)Tool::Roundabout; ++t) {
         if (t) ImGui::SameLine();
         const bool on = (int)tool == t;
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
@@ -1147,7 +1165,8 @@ void PlanPanel::drawToolOptions() {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The next point at that distance, towards the cursor");
         ImGui::SameLine(); ImGui::TextDisabled("click: point · double-click/Enter: finish · click the first: close · Backspace: remove");
         break;
-    case Tool::Road: {
+    case Tool::Road:
+    case Tool::Roundabout: {
         static const char* kinds[] = { "principal", "secundaria", "general", "urbana" };
         ImGui::SetNextItemWidth(110); ImGui::Combo("Kind##road", &toolRoadKind, kinds, 4);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("As the game names its roads (its road system levels the ground along it).");
@@ -1158,9 +1177,17 @@ void PlanPanel::drawToolOptions() {
         ImGui::SameLine(); ImGui::SetNextItemWidth(150); materialCombo("Kerb##road", toolRoadEdge, plan);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Another laid material for a band along both sides (smaller setts). (none) = no band.");
         ImGui::SameLine(); ImGui::InputDouble("Kerb width", &toolRoadEdgeWidth, 0.0, 0.0, "%.2f");
-        ImGui::SameLine(); ImGui::InputDouble("Corner radius", &toolRoadRadius, 0.0, 0.0, "%.0f");
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = every corner turned as round as its segments allow (a polygon of points becomes its circle).");
-        ImGui::SameLine(); ImGui::TextDisabled("click: point · double-click/Enter: finish · click the first: close (a ring road)");
+        if (tool == Tool::Road) {
+            ImGui::SameLine(); ImGui::InputDouble("Corner radius", &toolRoadRadius, 0.0, 0.0, "%.0f");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = every corner turned as round as its segments allow (a polygon of points becomes its circle).\n"
+                                                          "Each corner can be changed afterwards: select the road and drag the dot on its arc.");
+        }
+        ImGui::SameLine(); ImGui::InputDouble("Junction radius", &toolRoadJunctionRadius, 0.0, 0.0, "%.1f");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("How round the corners are where this road meets one laid before it (a wider one, a roundabout).\n"
+                                                      "0 = half its width.");
+        ImGui::SameLine();
+        if (tool == Tool::Road) ImGui::TextDisabled("click: point · double-click/Enter: finish · click the first: close (a ring road)");
+        else ImGui::TextDisabled("click: centre · click again: the ring's radius (to its axis). Roads that reach it meet it in rounded corners.");
         break;
     }
     case Tool::Outline:
@@ -1849,6 +1876,82 @@ void PlanPanel::drawProperties() {
     track(inputString("Name", e->name));
     switch (e->kind) {
     case Kind::Line: {
+        if (isRoad(*e)) {
+            // A ROAD (plan_roads.h): everything that shapes it, here; its width and its corners also by the canvas handles.
+            auto getNum = [&](const char* k, double def) {
+                const auto it = e->data.find(k);
+                if (it == e->data.end() || it->second.empty()) return def;
+                char* end = nullptr;
+                const double v = std::strtod(it->second.c_str(), &end);
+                return end != it->second.c_str() && std::isfinite(v) ? v : def;
+            };
+            auto setNum = [&](const char* k, double v, bool erase) {
+                if (erase) e->data.erase(k);
+                else { char b[32]; std::snprintf(b, sizeof b, "%.4g", v); e->data[k] = b; }
+                markChanged();
+            };
+            static const char* kinds[] = { "principal", "secundaria", "general", "urbana" };
+            int kind = 3;
+            for (int k = 0; k < 4; ++k) if (e->data["road"] == kinds[k]) kind = k;
+            if (ImGui::Combo("Kind", &kind, kinds, 4)) { pushUndo(); e->data["road"] = kinds[kind]; markChanged(); }
+            track(ImGui::InputDouble("Width (m)", &e->thickness, 0.0, 0.0, "%.2f"));
+            e->thickness = std::max(1.0, e->thickness);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Also: drag the dots on its sides (selected, at mid-length)");
+            { std::string m = e->material; if (materialCombo("Paving", m, plan)) { pushUndo(); e->material = m; markChanged(); } }
+            {
+                std::string m = e->data.count("edge") ? e->data["edge"] : std::string();
+                if (materialCombo("Kerb", m, plan)) { pushUndo(); if (m.empty()) e->data.erase("edge"); else e->data["edge"] = m; markChanged(); }
+            }
+            if (e->data.count("edge")) {
+                double ew = getNum("edgeWidth", 1.2);
+                if (ImGui::InputDouble("Kerb width (m)", &ew, 0.0, 0.0, "%.2f")) setNum("edgeWidth", std::max(0.05, ew), false);
+                if (ImGui::IsItemActivated()) pushUndo();
+            }
+            const bool ring = e->data.count("roundabout") && e->closed && e->pts.size() >= 6;
+            if (ring) {
+                // Its ring: the circle through the middle of its road (the points are a regular polygon whose turned corners are it).
+                Vec2 c{ 0, 0 };
+                for (const Vec2& v : e->pts) c += v;
+                c = c * (1.0 / (double)e->pts.size());
+                double rc = 0.0;
+                for (const Vec2& v : e->pts) rc += length(v - c);
+                rc /= (double)e->pts.size();
+                double R = rc * std::cos(3.14159265358979323846 / (double)e->pts.size());
+                if (ImGui::InputDouble("Ring radius (m)", &R, 0.0, 0.0, "%.2f") && R > 0.5 * e->thickness + 0.5) {
+                    e->pts = roundaboutPoints(c, R, (int)e->pts.size());
+                    markChanged();
+                }
+                if (ImGui::IsItemActivated()) pushUndo();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("To its axis. The roads that reach it meet it in rounded corners.");
+            } else {
+                double r = getNum("radius", 0.0);
+                if (ImGui::InputDouble("Corner radius (m)", &r, 0.0, 0.0, "%.1f")) setNum("radius", std::max(0.0, r), r <= 0.0);
+                if (ImGui::IsItemActivated()) pushUndo();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("The default for every corner (0 = as round as its segments allow).\n"
+                                                              "One corner: drag the dot on its arc; double-click it to go back to this.");
+                if (e->data.count("radii") && ImGui::SmallButton("Corners back to the default")) { pushUndo(); e->data.erase("radii"); markChanged(); }
+            }
+            {
+                const bool own = e->data.count("junctionRadius") > 0;
+                double jr = getNum("junctionRadius", std::max(3.0, 0.5 * e->thickness));
+                if (ImGui::InputDouble("Junction radius (m)", &jr, 0.0, 0.0, "%.1f")) setNum("junctionRadius", std::max(0.0, jr), false);
+                if (ImGui::IsItemActivated()) pushUndo();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Where this road meets one laid before it (wider, or a roundabout): how round those corners are.\n"
+                                                              "0 = square corners. Also: drag the dot on a junction's arc.%s", own ? "" : "\n(Now the default: half its width.)");
+                if (own) { ImGui::SameLine(); if (ImGui::SmallButton("Default##jr")) { pushUndo(); setNum("junctionRadius", 0.0, true); } }
+            }
+            ImGui::TextDisabled("%zu points · length %s m", e->pts.size(), formatLength(polylineLength(e->pts, e->closed && e->pts.size() >= 3)).c_str());
+            if (!ring) track(ImGui::Checkbox("Closed (a ring road)", &e->closed));
+            if (ImGui::Button("Reverse direction")) {
+                pushUndo();
+                std::vector<double> radii = roadCornerRadii(*e);
+                std::reverse(e->pts.begin(), e->pts.end());
+                std::reverse(radii.begin(), radii.end());
+                for (size_t i = 0; i < radii.size(); ++i) setRoadCornerRadius(*e, i, radii[i]);
+                markChanged();
+            }
+            break;
+        }
         track(ImGui::InputDouble("Thickness (m)", &e->thickness, 0.0, 0.0, "%.3f"));
         e->thickness = std::max(0.0, e->thickness);
         track(ImGui::InputDouble("Height (m)", &e->height, 0.0, 0.0, "%.2f"));
@@ -2121,6 +2224,26 @@ void PlanPanel::canvasInput(bool hovered, bool active) {
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !spacePan) {
             dragStart = raw;
             dragUndoPushed = false;
+            // A handle of the selected road (its width, a corner's radius, a junction's)? Double-click: back to the default.
+            if (selection.size() == 1 && !curLevel().locked)
+                if (Element* e = plan.find(selection[0]); e && isRoad(*e)) {
+                    for (const RoadHandle& h : roadHandles(*e)) {
+                        float sx, sy;
+                        toScreen(h.at, sx, sy);
+                        if (std::abs(sx - mp.x) > 6 || std::abs(sy - mp.y) > 6) continue;
+                        if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && h.kind != RoadHandle::Width) {
+                            pushUndo();
+                            if (h.kind == RoadHandle::Corner) setRoadCornerRadius(*e, h.index, -1.0);
+                            else e->data.erase("junctionRadius");
+                            markChanged();
+                            drag = Drag::None;
+                            return;
+                        }
+                        roadDrag = h;
+                        drag = Drag::RoadHandle;
+                        return;
+                    }
+                }
             // ¿Un vértice del elegido?
             vertexOwner = 0; vertexIndex = -1;
             if (selection.size() == 1)
@@ -2169,6 +2292,30 @@ void PlanPanel::canvasInput(bool hovered, bool active) {
                 markChanged();
             }
         }
+        if (drag == Drag::RoadHandle && ImGui::IsMouseDown(ImGuiMouseButton_Left) && selection.size() == 1) {
+            if (Element* e = plan.find(selection[0]); e && isRoad(*e)) {
+                const double d = dot(raw - roadDrag.origin, roadDrag.dir);
+                auto fmt = [](double v) { char b[32]; std::snprintf(b, sizeof b, "%.4g", v); return std::string(b); };
+                if (length(raw - dragStart) > 0.0 && !dragUndoPushed) { pushUndo(); dragUndoPushed = true; }
+                if (dragUndoPushed) {
+                    if (roadDrag.kind == RoadHandle::Width) {
+                        double w = std::max(1.0, 2.0 * std::abs(d));
+                        if (snapGrid && plan.grid > 0.0) w = std::max(1.0, std::round(w / plan.grid) * plan.grid);
+                        e->thickness = w;
+                        setStatus("Width " + formatLength(w) + " m");
+                    } else if (roadDrag.kind == RoadHandle::Corner) {
+                        const double R = std::clamp(d / std::max(roadDrag.perR, 1e-9), 0.0, roadDrag.maxR);
+                        setRoadCornerRadius(*e, roadDrag.index, R < 0.05 ? 0.0 : R);
+                        setStatus("Corner radius " + formatLength(R) + " m (max " + formatLength(roadDrag.maxR) + ")");
+                    } else {
+                        const double R = std::max(0.0, d / std::max(roadDrag.perR, 1e-9));
+                        e->data["junctionRadius"] = fmt(R);
+                        setStatus("Junction radius " + formatLength(R) + " m");
+                    }
+                    markChanged();
+                }
+            }
+        }
         if (drag == Drag::Vertex && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
             if (Element* e = plan.find(vertexOwner)) {
                 if (vertexIndex < (int)e->pts.size() && length(cursor - e->pts[(size_t)vertexIndex]) > 0.0) {
@@ -2198,14 +2345,62 @@ void PlanPanel::canvasInput(bool hovered, bool active) {
 
 
 // ── The roads' stones (plan_roads.h), zoomed in: what the game lays, cut at the crossings ──────────────────────────────
-void PlanPanel::drawRoadStones(ImDrawList* dl) {
-    if (level < 0 || level >= (int)plan.levels.size()) return;
-    const Level& L = plan.levels[(size_t)level];
+void PlanPanel::ensureRoadCache() {
+    if (level < 0 || level >= (int)plan.levels.size()) { roadCache.clear(); roadJunctionCache.clear(); return; }
     if (roadCacheRev != revision || roadCacheLevel != level) {
-        roadCache = layoutRoadAxes(plan, L);
+        roadCache = layoutRoadAxes(plan, plan.levels[(size_t)level]);
+        roadJunctionCache = roadJunctions(roadCache);
         roadCacheRev = revision;
         roadCacheLevel = level;
     }
+}
+
+std::vector<PlanPanel::RoadHandle> PlanPanel::roadHandles(const Element& e) {
+    std::vector<RoadHandle> out;
+    if (!isRoad(e)) return out;
+    const RoadLayout r = roadAxis(plan, e);
+    if (r.axis.size() < 2) return out;
+    // Width: both sides at mid-length.
+    {
+        Vec2 P, T, N;
+        r.frame(0.5 * r.length(), P, T, N);
+        for (double sd : { 1.0, -1.0 }) {
+            RoadHandle h; h.kind = RoadHandle::Width; h.origin = P; h.dir = N * sd; h.at = P + N * (sd * 0.5 * r.width);
+            out.push_back(h);
+        }
+    }
+    // Each corner's radius, on its arc (a sharp one: a little off its point, along its bisector). A ring has none: its
+    // radius is the ring's.
+    if (!e.data.count("roundabout")) {
+        const std::vector<RoadCorner> cs = roadCorners(e);
+        for (size_t i = 0; i < cs.size(); ++i) {
+            const RoadCorner& c = cs[i];
+            if (c.midDistPerRadius <= 0.0) continue;
+            RoadHandle h; h.kind = RoadHandle::Corner; h.index = i; h.origin = e.pts[i]; h.dir = c.bisector;
+            h.perR = c.midDistPerRadius; h.maxR = c.maxRadius;
+            h.at = c.arc ? c.mid : e.pts[i] + c.bisector * (10.0 / zoom);
+            out.push_back(h);
+        }
+    }
+    // The junction corners where it is the later road: their arc's middle.
+    ensureRoadCache();
+    for (const RoadJunctionCorner& j : roadJunctionCache) {
+        if (j.minor >= roadCache.size() || roadCache[j.minor].id != e.id) continue;
+        const Vec2 toC = j.C - j.Q;
+        const double dQC = length(toC);
+        if (dQC <= j.radius) continue;
+        RoadHandle h; h.kind = RoadHandle::Junction; h.origin = j.Q; h.dir = toC * (1.0 / dQC);
+        h.perR = (dQC - j.radius) / j.radius;   // |Q − arc middle| per unit radius (= 1/sin(φ/2) − 1)
+        h.maxR = 1e4;
+        h.at = j.Q + h.dir * (dQC - j.radius);
+        out.push_back(h);
+    }
+    return out;
+}
+
+void PlanPanel::drawRoadStones(ImDrawList* dl) {
+    if (level < 0 || level >= (int)plan.levels.size()) return;
+    ensureRoadCache();
     if (roadCache.empty() || zoom < 6.0) return;   // a stone of 40 cm under ~3 px: the band says it all
     const Vec2 a = toWorld(canvasX, canvasY), b = toWorld(canvasX + canvasW, canvasY + canvasH);
     const Vec2 lo{ std::min(a.x, b.x), std::min(a.y, b.y) }, hi{ std::max(a.x, b.x), std::max(a.y, b.y) };
@@ -2224,7 +2419,7 @@ void PlanPanel::drawRoadStones(ImDrawList* dl) {
             else spans.push_back({ r.S[i], r.S[i + 1] });
         }
         if (spans.empty()) continue;
-        if (!r.laid) layRoadPieces(roadCache, ri, plan);   // the earlier roads' axes are all it needs
+        if (!r.laid) layRoadPieces(roadCache, ri, plan, roadJunctionCache);   // every road's axis is all it needs
         for (int pass = 0; pass < 2; ++pass)   // the bed first, the stones over it
         for (const auto& [s0, s1] : spans) {
             auto it = std::lower_bound(r.pieces.begin(), r.pieces.end(), s0 - 4.0, [](const RoadPiece& p, double s) { return p.centerS() < s; });
@@ -2519,6 +2714,20 @@ void PlanPanel::drawCanvas() {
                     dl->AddRectFilled(ImVec2(sx - 3.5f, sy - 3.5f), ImVec2(sx + 3.5f, sy + 3.5f), IM_COL32(255, 255, 255, 255));
                     dl->AddRect(ImVec2(sx - 3.5f, sy - 3.5f), ImVec2(sx + 3.5f, sy + 3.5f), kAccent, 0.0f, 0, 1.5f);
                 }
+            // A road's handles: width (diamonds on its sides), corner radii (dots on the arcs), junction radii (dots, orange).
+            if (selection.size() == 1 && isRoad(*e) && !onlyLook)
+                for (const RoadHandle& h : roadHandles(*e)) {
+                    float sx, sy; toScreen(h.at, sx, sy);
+                    const ImU32 c = h.kind == RoadHandle::Junction ? kDraft : kAccent;
+                    if (h.kind == RoadHandle::Width) {
+                        const ImVec2 d[4] = { ImVec2(sx, sy - 5), ImVec2(sx + 5, sy), ImVec2(sx, sy + 5), ImVec2(sx - 5, sy) };
+                        dl->AddConvexPolyFilled(d, 4, IM_COL32(255, 255, 255, 255));
+                        dl->AddPolyline(d, 4, c, ImDrawFlags_Closed, 1.5f);
+                    } else {
+                        dl->AddCircleFilled(ImVec2(sx, sy), 4.5f, IM_COL32(255, 255, 255, 255));
+                        dl->AddCircle(ImVec2(sx, sy), 4.5f, c, 0, 1.5f);
+                    }
+                }
         }
     if (drag == Drag::Box) {
         float ax, ay; toScreen(dragStart, ax, ay);
@@ -2541,6 +2750,16 @@ void PlanPanel::drawCanvas() {
                 for (size_t k = 0; k < r.axis.size(); ++k) { float sx, sy; toScreen(r.axis[k] + r.normal[k] * o, sx, sy); pts.push_back(ImVec2(sx, sy)); }
                 if (pts.size() >= 2) dl->AddPolyline(pts.data(), (int)pts.size(), kDraft, 1.5f, 0);
             }
+        }
+        if (tool == Tool::Roundabout && draft.size() == 1) {   // the ring as it will lie: its two sides
+            float cx, cy; toScreen(draft[0], cx, cy);
+            const double R = length(cursor - draft[0]);
+            for (const double o : { -0.5 * toolRoadWidth, 0.5 * toolRoadWidth })
+                if (R + o > 0.0) dl->AddCircle(ImVec2(cx, cy), (float)((R + o) * zoom), kDraft, 96, 1.5f);
+            char b[64];
+            std::snprintf(b, sizeof b, "R %s m", formatLength(R).c_str());
+            float sx, sy; toScreen(cursor, sx, sy);
+            dl->AddText(ImVec2(sx + 12, sy - 18), kDraft, b);
         }
         if (tool == Tool::Line && toolThickness > 0.0 && prev.size() >= 2) {
             Element tmp; tmp.kind = Kind::Line; tmp.pts = prev; tmp.thickness = toolThickness;

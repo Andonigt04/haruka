@@ -85,7 +85,7 @@ public:
     void setView3DHost(PlanView3DHost* host) { view3DHost = host; view3d.uploaded = 0; }
 
 private:
-    enum class Tool { Select, Line, Outline, Rect, Opening, Point, Text, Dimension, Ref, Measure, Road };
+    enum class Tool { Select, Line, Outline, Rect, Opening, Point, Text, Dimension, Ref, Measure, Road, Roundabout };
 
     // ── Documento ──
     plans::Plan plan;
@@ -129,13 +129,20 @@ private:
     double measured = -1.0;
     // Road (plan_roads.h): a line that is a road — its kind, width, paving, kerb band, how round its corners turn.
     int    toolRoadKind = 3;           ///< 0 principal · 1 secundaria · 2 general · 3 urbana
-    double toolRoadWidth = 12.0, toolRoadEdgeWidth = 1.2, toolRoadRadius = 0.0;
+    double toolRoadWidth = 12.0, toolRoadEdgeWidth = 1.2, toolRoadRadius = 0.0, toolRoadJunctionRadius = 0.0;   ///< 0 = default
     std::string toolRoadMaterial = "paving", toolRoadEdge;
     // The roads of the level as the game lays them, for drawing their stones zoomed in (axes per revision, pieces lazily).
     std::vector<plans::RoadLayout> roadCache;
+    std::vector<plans::RoadJunctionCorner> roadJunctionCache;   ///< of `roadCache`
     uint64_t roadCacheRev = ~0ull;
     int      roadCacheLevel = -1;
+    void ensureRoadCache();
     void drawRoadStones(ImDrawList* dl);
+    // The selected road's handles (canvas): its width (both sides at mid-length), each corner's radius (on its arc), each
+    // junction corner it makes as the later road (on that arc: its `junctionRadius`).
+    struct RoadHandle { enum Kind { Width, Corner, Junction } kind = Width; plans::Vec2 at; size_t index = 0; plans::Vec2 origin, dir; double perR = 0.0, maxR = 0.0; };
+    std::vector<RoadHandle> roadHandles(const plans::Element& e);
+    RoadHandle roadDrag;
     std::string toolRefPath;           ///< Referencia: el `.plano` a poner (ruta absoluta)
     int    toolRefLevel = 0;
 
@@ -143,7 +150,7 @@ private:
     std::vector<uint32_t> selection;
     bool   isSelected(uint32_t id) const;
     void   select(uint32_t id, bool additive);
-    enum class Drag { None, Move, Vertex, Box, Pan };
+    enum class Drag { None, Move, Vertex, Box, Pan, RoadHandle };
     Drag   drag = Drag::None;
     plans::Vec2 dragStart;
     std::vector<plans::Element> dragOriginals;
