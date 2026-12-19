@@ -14,9 +14,9 @@ cpack --config build/CPackConfig.cmake -C Release             # -G <generador> p
 
 | | Linux | Windows |
 |---|---|---|
-| Sale | `.zip` + `.deb` (`.rpm` con `./build.sh rpm`) | `haruka-editor-<ver>-AMD64.exe` (NSIS) + `.zip` |
-| Instalar | `sudo dnf install packages/haruka-editor-*.rpm` | ejecutar el `.exe`: accesos en Inicio y escritorio, desinstalador en "Aplicaciones" |
-| Desinstalar | `sudo dnf remove haruka-editor` | desde "Aplicaciones" |
+| Sale | `.zip` + `.deb` (`.rpm` con `./build.sh rpm`) | `HarukaEditor-<ver>-AMD64.exe` (NSIS) + `.zip` |
+| Instalar | `sudo dnf install packages/HarukaEditor-*.rpm` | ejecutar el `.exe`: accesos en Inicio y escritorio, desinstalador en "Aplicaciones" |
+| Desinstalar | `sudo dnf remove HarukaEditor` | desde "Aplicaciones" |
 | Dependencias | rpm las deduce del ELF | `SDL3.dll`, `OpenAL32.dll` y el runtime de MSVC van dentro (`InstallRequiredSystemLibraries`) |
 
 El `.rpm` sale con `./build.sh rpm`, que implica `release`. El paquete queda en `packages/` y el layout
@@ -28,20 +28,24 @@ paquete, en `lib/` junto a `libHarukaEngine.so`; el resto de librerías van est�
 deliberado: el motor se trae con `FetchContent`, que necesita red, y mock/COPR construyen sin ella. Para
 publicar en COPR haría falta un `.spec` con el motor vendorizado en el tarball, y eso es otro trabajo.
 
-⚠️ Aún no se ha compilado nunca con MSVC: es lo primero que hay que probar en Windows.
+El rpm no va firmado. `dnf install` lo acepta; `rpm -i` a secas lo rechaza en Fedora con rpm 6 ("does not
+verify: no signature") y pide `--nosignature`.
+
+⚠️ Aún no se ha compilado nunca con MSVC: es lo primero que hay que probar en Windows. El motor y Survival sí
+compilan y enlazan para Windows con MinGW (2026-12-19); el editor no se ha probado, y el resultado no se ha ejecutado.
 
 ## Dónde queda instalado
 
 | Ruta | Qué |
 |---|---|
-| `/usr/bin/haruka-editor` | lanzador (hace `exec` del binario real) |
-| `/usr/lib64/haruka-editor/HarukaEditor` | el editor |
-| `/usr/lib64/haruka-editor/lib/libHarukaEngine.so` | motor con el que se compiló el editor |
-| `/usr/lib64/haruka-editor/assets/shaders/` | shaders SPIR-V |
-| `/usr/share/applications/haruka-editor.desktop` | entrada de menú |
-| `/usr/share/icons/hicolor/scalable/apps/haruka-editor.svg` | icono |
-| `/usr/share/mime/packages/haruka-editor.xml` | tipo MIME de los `.hrk` |
-| `~/.config/haruka-editor/imgui.ini` | layout de paneles, por usuario |
+| `/usr/bin/HarukaEditor` | lanzador (hace `exec` del binario real) |
+| `/usr/lib64/HarukaEditor/HarukaEditor` | el editor |
+| `/usr/lib64/HarukaEditor/lib/libHarukaEngine.so` | motor con el que se compiló el editor |
+| `/usr/lib64/HarukaEditor/assets/shaders/` | shaders SPIR-V |
+| `/usr/share/applications/HarukaEditor.desktop` | entrada de menú |
+| `/usr/share/icons/hicolor/scalable/apps/HarukaEditor.svg` | icono |
+| `/usr/share/mime/packages/HarukaEditor.xml` | tipo MIME de los `.hrk` |
+| `~/.config/HarukaEditor/imgui.ini` | layout de paneles, por usuario |
 
 El ejecutable **no** va en `/usr/bin` porque busca sus assets junto al binario
 (`SDL_GetBasePath`) y lleva su propia `libHarukaEngine.so`; ese trío viaja siempre junto y
@@ -63,7 +67,7 @@ todo junto al exe porque Windows busca las DLL en la carpeta del ejecutable (no 
 | `backends\haruka_backend.dll`, `plugins\` | el backend del motor y los plugins |
 | `assets\shaders\` | shaders SPIR-V |
 | `engine\` | las fuentes del motor (`HARUKA_EDITOR_BUNDLE_ENGINE`, ON por defecto): ver abajo |
-| `%APPDATA%\haruka-editor\` | `imgui.ini` y `engine.json`, por usuario |
+| `%APPDATA%\HarukaEditor\` | `imgui.ini` y `engine.json`, por usuario |
 
 ## El motor, y por qué el paquete no lo lleva
 
@@ -84,8 +88,8 @@ Ahora lo resuelve `EngineSdk` ([src/engine_sdk.h](../src/engine_sdk.h)) al arran
 orden — el primero que exista gana:
 
 1. `$HARUKA_ENGINE_ROOT` — override por lanzamiento
-2. `~/.config/haruka-editor/engine.json` (Windows: `%APPDATA%\haruka-editor\engine.json`), campo `"root"` — elección del usuario
-3. `/usr/share/haruka-editor/engine` — SDK instalado por un paquete
+2. `~/.config/HarukaEditor/engine.json` (Windows: `%APPDATA%\HarukaEditor\engine.json`), campo `"root"` — elección del usuario
+3. `/usr/share/HarukaEditor/engine` — SDK instalado por un paquete
 4. `<dir del ejecutable>/engine`, `../engine` — layout portable (zip) y el instalador de Windows, que trae ahí las fuentes
 5. la ruta de compilación — solo en builds de desarrollo (`../haruka-cpp`)
 
@@ -93,14 +97,14 @@ Para apuntar a un motor cualquiera:
 
 ```bash
 # por lanzamiento
-HARUKA_ENGINE_ROOT=/ruta/al/motor haruka-editor
+HARUKA_ENGINE_ROOT=/ruta/al/motor HarukaEditor
 
 # permanente
-mkdir -p ~/.config/haruka-editor
-echo '{"root": "/ruta/al/motor"}' > ~/.config/haruka-editor/engine.json
+mkdir -p ~/.config/HarukaEditor
+echo '{"root": "/ruta/al/motor"}' > ~/.config/HarukaEditor/engine.json
 
 # o para todos los usuarios de la máquina
-sudo ln -s /ruta/al/motor /usr/share/haruka-editor/engine
+sudo ln -s /ruta/al/motor /usr/share/HarukaEditor/engine
 ```
 
 En Windows el editor instalado crea y compila proyectos con las fuentes de `engine\`, pero la máquina
@@ -115,8 +119,8 @@ consola con la lista de rutas miradas; lo que no funciona es crear ni compilar p
 
 El editor no conoce ningún motor concreto. Lee `haruka-engine.json` de la raíz del SDK y con
 eso ya sabe crear, compilar y exportar. Plantilla comentada en
-[packaging/haruka-engine.json](../packaging/haruka-engine.json), instalada en
-`/usr/share/doc/haruka-editor/`:
+[packaging/HarukaEditor.json](../packaging/HarukaEditor.json), instalada en
+`/usr/share/doc/HarukaEditor/`:
 
 ```json
 {

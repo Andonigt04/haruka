@@ -100,12 +100,12 @@ if(HARUKA_INSTALL_LAYOUT STREQUAL "system" AND CMAKE_INSTALL_PREFIX_INITIALIZED_
 endif()
 include(GNUInstallDirs)
 # GNUInstallDirs deriva el docdir del nombre del proyecto CMake (HarukaEditor); el paquete
-# se llama haruka-editor y /usr/share/doc debe ir con el nombre DEL PAQUETE.
-set(CMAKE_INSTALL_DOCDIR "${CMAKE_INSTALL_DATAROOTDIR}/doc/haruka-editor")
+# se llama HarukaEditor y /usr/share/doc debe ir con el nombre DEL PAQUETE.
+set(CMAKE_INSTALL_DOCDIR "${CMAKE_INSTALL_DATAROOTDIR}/doc/HarukaEditor")
 
 # Directorio privado del editor: el ejecutable NO puede vivir en /usr/bin, porque busca sus
 # assets, backends y plugins junto al binario, y el backend arrastra su libHarukaEngine.so.
-set(HARUKA_PRIVATE_DIR "${CMAKE_INSTALL_LIBDIR}/haruka-editor")
+set(HARUKA_PRIVATE_DIR "${CMAKE_INSTALL_LIBDIR}/HarukaEditor")
 
 # =====================================================================================
 # --- Editor ---
@@ -244,24 +244,27 @@ endif()
 if(BUILD_EDITOR AND RELEASE AND HARUKA_INSTALL_LAYOUT STREQUAL "system")
     # Lanzador de /usr/bin → binario privado. Hace `exec`, así que /proc/self/exe sigue
     # siendo el binario real y los assets se resuelven solos.
-    set(PRIVATE_DIR "${CMAKE_INSTALL_FULL_LIBDIR}/haruka-editor")
+    set(PRIVATE_DIR "${CMAKE_INSTALL_FULL_LIBDIR}/HarukaEditor")
     set(EXE_NAME "HarukaEditor")
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/packaging/haruka-editor.in"
-                   "${CMAKE_CURRENT_BINARY_DIR}/haruka-editor" @ONLY)
-    install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/haruka-editor"
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/packaging/HarukaEditor.in"
+                   "${CMAKE_CURRENT_BINARY_DIR}/HarukaEditor" @ONLY)
+    install(PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/HarukaEditor"
             DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
     # Integración con el escritorio: menú, icono y los .hrk asociados al editor.
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/haruka-editor.desktop"
+    # The full path: a bare name ran whatever HarukaEditor came first in the PATH (an old copy in /usr/local/bin).
+    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/packaging/HarukaEditor.desktop"
+                   "${CMAKE_BINARY_DIR}/packaging/HarukaEditor.desktop" @ONLY)
+    install(FILES "${CMAKE_BINARY_DIR}/packaging/HarukaEditor.desktop"
             DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/haruka-editor.svg"
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/HarukaEditor.svg"
             DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/haruka-editor.xml"
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/HarukaEditor.xml"
             DESTINATION "${CMAKE_INSTALL_DATADIR}/mime/packages")
 
     # Plantilla del descriptor de motor: lo que hay que copiar a la raíz de un motor para
     # que este editor sepa usarlo. El SDK en sí no lo trae el paquete (ver docs/PACKAGING.md).
-    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/haruka-engine.json"
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/HarukaEditor.json"
             DESTINATION "${CMAKE_INSTALL_DOCDIR}")
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/docs/PACKAGING.md"
             DESTINATION "${CMAKE_INSTALL_DOCDIR}" OPTIONAL)
@@ -272,7 +275,7 @@ endif()
 # `cpack -G RPM` sobre el árbol ya compilado (no compila desde fuente: el motor se trae con
 # FetchContent, que necesita red, y mock/COPR construyen sin ella). Ver docs/PACKAGING.md.
 # =====================================================================================
-set(CPACK_PACKAGE_NAME "haruka-editor")
+set(CPACK_PACKAGE_NAME "HarukaEditor")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Editor de escenas y juegos para el motor Haruka")
 set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/Andonigt04/haruka-cpp")
@@ -297,6 +300,7 @@ set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Haruka")
 set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-${CMAKE_SYSTEM_PROCESSOR}")
 
 # --- RPM ---
+set(CPACK_RPM_PACKAGE_NAME "HarukaEditor")   # otherwise cpack lowercases it, and `dnf install HarukaEditor-*.rpm` finds nothing
 set(CPACK_RPM_PACKAGE_LICENSE "Apache-2.0")
 set(CPACK_RPM_PACKAGE_GROUP "Development/Tools")
 set(CPACK_RPM_PACKAGE_URL "${CPACK_PACKAGE_HOMEPAGE_URL}")
@@ -323,16 +327,16 @@ set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION
 # enlazador. Sin estos filtros el rpm la anunciaría al resto del sistema como si fuera una
 # librería pública, y a la vez se exigiría a sí mismo un soname que ningún repo provee.
 set(CPACK_RPM_SPEC_MORE_DEFINE
-"%define __provides_exclude_from ^${CMAKE_INSTALL_FULL_LIBDIR}/haruka-editor/.*$
-%define __requires_exclude ^libHarukaEngine\\\\.so.*$")
+"%define __provides_exclude_from ^${CMAKE_INSTALL_FULL_LIBDIR}/HarukaEditor/.*$
+%define __requires_exclude ^(libHarukaEngine|libSDL3|libopenal)\\\\.so.*$")
 
 # Caché del escritorio: sin esto el lanzador no sale en el menú hasta el siguiente relogin
 # y los .hrk no se asocian. `|| :` porque un fallo aquí no debe tumbar la instalación.
 set(_haruka_desktop_update "\
-update-desktop-database -q &>/dev/null || :
-touch --no-create ${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor &>/dev/null || :
-gtk-update-icon-cache -q ${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor &>/dev/null || :
-update-mime-database ${CMAKE_INSTALL_FULL_DATADIR}/mime &>/dev/null || :
+update-desktop-database -q >/dev/null 2>&1 || :
+touch --no-create ${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor >/dev/null 2>&1 || :
+gtk-update-icon-cache -q ${CMAKE_INSTALL_FULL_DATADIR}/icons/hicolor >/dev/null 2>&1 || :
+update-mime-database ${CMAKE_INSTALL_FULL_DATADIR}/mime >/dev/null 2>&1 || :
 ")
 file(WRITE "${CMAKE_BINARY_DIR}/rpm_post.sh"   "${_haruka_desktop_update}")
 file(WRITE "${CMAKE_BINARY_DIR}/rpm_postun.sh" "${_haruka_desktop_update}")

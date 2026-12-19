@@ -90,6 +90,7 @@ struct GameExportResult {
     int hinges = 0;                   ///< of them, doors (turning about a hinge)
     int terrainShapes = 0;            ///< `TerrainPad` objects (zones' pieces + buildings' footprints)
     int roads = 0;                    ///< `Road` objects (lines with `data.road`: the game's road system builds them)
+    int siteTiles = 0;                ///< the site's walls as placed tiles (their models are shared: same tile, same model)
     int files = 0;
     int terrainZones = 0;             ///< outlines that shape the game's terrain
     size_t triangles[3] = { 0, 0, 0 };   ///< of the whole export as placed, per LOD 0..2

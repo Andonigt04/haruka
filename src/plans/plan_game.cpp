@@ -612,6 +612,7 @@ GameExportResult exportForGame(const Plan& plan, const std::string& planPath, co
     // `data.ground` (m over the sea, like a terrain zone's: a quay stands on the sea bed) or the median of the plan's
     // ground along it. It does NOT level the ground under it (a pier's footprint is water; a run's hull would fill the
     // basin).
+    std::map<std::string, std::string> siteKeyOf;   // a site tile's canonical content → its model key (see `canon`)
     for (const Level& L : plan.levels) {
         if (L.isView()) continue;
         for (const Element& e : L.elements) {
@@ -727,10 +728,23 @@ GameExportResult exportForGame(const Plan& plan, const std::string& planPath, co
                     for (size_t k = 1; k + 1 < cum.size(); ++k) if (cum[k] > ta + 1e-9 && cum[k] < tb - 1e-9) pts.push_back(run.pts[k]);
                     pts.push_back(pointAt(tb));
                     const Vec2 o0 = pointAt(0.5 * (ta + tb));   // its origin: its middle
+                    // ⚠️ REPEATABLE PIECES, NOT ONE MODEL PER TILE (18-12, Andoni: "por cachos específicos reproducibles"): each
+                    // tile was a model of its own (418 in the capital, 202 MB, each loaded and baked once for one use). A tile is
+                    // laid from its own start (whole pieces, even courses), so two tiles with the same shape, height, material
+                    // and openings ARE the same model wherever they stand: its points go in a CANONICAL frame (its middle, its
+                    // chord along +x, to 1 µm: coarser moved the last piece of some tiles 6 mm) and the turn goes to the object (`h + theta`, the same turn `toMap` applies).
+                    const Vec2 chord = pts.back() - pts.front();
+                    const double theta = length(chord) > 1e-9 ? std::atan2(chord.y, chord.x) : 0.0;
+                    const double ct = std::cos(theta), st = std::sin(theta);
+                    auto canon = [&](const Vec2& v) {
+                        const Vec2 d = v - o0;
+                        auto q = [](double x) { const double r = std::round(x / 1e-6) * 1e-6; return r == 0.0 ? 0.0 : r; };
+                        return Vec2(q(d.x * ct + d.y * st), q(-d.x * st + d.y * ct));
+                    };
                     for (size_t bi = 0; bi + 1 < bands.size(); ++bi) {
                         const double b0 = bands[bi], b1 = bands[bi + 1];
                         Plan rp;
-                        rp.name = (e.name.empty() ? "wall" : e.name) + " " + std::to_string(ri) + "." + std::to_string(ti) + "." + std::to_string(bi);
+                        rp.name = "wall";   // the same for every tile: the model is its content (see `canon`)
                         rp.materials = plan.materials;
                         rp.levels.resize(1);
                         rp.levels[0].height = b1 - b0;
@@ -738,9 +752,10 @@ GameExportResult exportForGame(const Plan& plan, const std::string& planPath, co
                         w.id = 1;
                         w.closed = false;
                         w.data.clear();
+                        w.name.clear();
                         w.pts.clear();
                         w.height = b1 - b0;
-                        for (const Vec2& v : pts) w.pts.push_back(v - o0);   // the plan's axes, from its middle
+                        for (const Vec2& v : pts) w.pts.push_back(canon(v));   // canonical: its middle, its chord along +x
                         rp.levels[0].elements.push_back(w);
                         // Its openings: every one inside this tile and band (the cuts go round them; on a closed line the
                         // one at the seam is reached through ±the length).
@@ -751,6 +766,7 @@ GameExportResult exportForGame(const Plan& plan, const std::string& planPath, co
                                 const double at = o->along + shift - run.s0 - ta, hw = 0.5 * o->width;
                                 if (at + hw <= 0.0 || at - hw >= tb - ta) continue;
                                 Element oc = *o;
+                                oc.name.clear();
                                 oc.id = (uint32_t)rp.levels[0].elements.size() + 1;
                                 oc.host = 1;
                                 oc.along = at;
@@ -758,9 +774,18 @@ GameExportResult exportForGame(const Plan& plan, const std::string& planPath, co
                                 rp.levels[0].elements.push_back(oc);
                             }
                         }
-                        char key[96];
-                        std::snprintf(key, sizeof key, "site_%u_%zu_%zu_%zu", e.id, ri, ti, bi);
-                        const int mi = build(rp, (fs::path(planAbs).parent_path() / (stem + "_" + key + ".plan")).string());
+                        // The model's key is its CONTENT: the same tile anywhere (this wall or another) is the same model.
+                        const std::string content = toJson(rp);
+                        auto [sk, fresh] = siteKeyOf.emplace(content, std::string());
+                        if (fresh) {
+                            uint64_t fnv = 1469598103934665603ull;
+                            for (const unsigned char c : content) fnv = (fnv ^ c) * 1099511628211ull;
+                            char key[64];
+                            std::snprintf(key, sizeof key, "site_%016llx", (unsigned long long)fnv);
+                            sk->second = key;
+                        }
+                        ++r.siteTiles;
+                        const int mi = build(rp, (fs::path(planAbs).parent_path() / (stem + "_" + sk->second + ".plan")).string());
                         if (mi < 0) continue;
                         const W3 dir = onSphere(toMap(o0.x, o0.y));
                         W3 E, N;
@@ -768,7 +793,7 @@ GameExportResult exportForGame(const Plan& plan, const std::string& planPath, co
                         json o = { { "name", stem + "/site/" + (e.name.empty() ? std::to_string(e.id) : e.name) + "#" + std::to_string(ri) + "." +
                                              std::to_string(ti) + "." + std::to_string(bi) },
                                    { "template", "m/" + models[(size_t)mi].name },
-                                   { "position", pos3(PC + dir * (R + ground + S * b0)) }, { "orientation", quat4(frameQuat(h, E, N, dir)) } };
+                                   { "position", pos3(PC + dir * (R + ground + S * b0)) }, { "orientation", quat4(frameQuat(h + theta, E, N, dir)) } };
                         if (std::abs(S - 1.0) > 1e-12) o["scale"] = { S, S, S };
                         objs.push_back(std::move(o));
                         ++r.objects;

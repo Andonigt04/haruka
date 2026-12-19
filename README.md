@@ -96,7 +96,7 @@ cpack --config build/CPackConfig.cmake -C Release
 
 | Linux | Windows |
 |---|---|
-| `.zip` + `.deb`; `.rpm` via `./build.sh rpm` | `haruka-editor-<ver>-AMD64.exe` (NSIS) + `.zip`, with the engine sources in `engine\` so the installed editor can build games |
+| `.zip` + `.deb`; `.rpm` via `./build.sh rpm` | `HarukaEditor-<ver>-AMD64.exe` (NSIS) + `.zip`, with the engine sources in `engine\` so the installed editor can build games |
 
 What each installer puts where, and how the editor finds the engine SDK, is in
 [docs/PACKAGING.md](docs/PACKAGING.md). Games are exported from the *Game Export* panel or with their
@@ -124,7 +124,7 @@ CMake options:
 |---|---|
 | `HARUKA_EDITOR_BACKEND=<path.so>` | Load this backend first |
 | `HARUKA_EDITOR_NO_BACKEND=1` | Start without a backend |
-| `HARUKA_EDITOR_PLUGINS=<dir:dir>` | Plugin directories searched before the defaults (`bin/plugins/`, `~/.local/share/haruka-editor/plugins/`, the engine's) |
+| `HARUKA_EDITOR_PLUGINS=<dir:dir>` | Plugin directories searched before the defaults (`bin/plugins/`, `~/.local/share/HarukaEditor/plugins/`, the engine's) |
 | `HARUKA_EDITOR_PROJECT=<dir>` | Open this project and its default document at startup |
 | `HARUKA_EDITOR_OPEN=<panel,...>` | Open these panels at startup (by registry key), on top of the ones `imgui.ini` remembers |
 | `HARUKA_EDITOR_QUIT_AFTER=<seconds>` | Quit after N seconds (for automated runs) |

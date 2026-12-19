@@ -25,7 +25,7 @@ Only the latest commit on `main` receives security fixes.
 ## Scope and trust model
 
 **Backends and plugins are native code that the editor loads into its own process.** Loading a
-`.so` from `bin/backends/`, `bin/plugins/`, `~/.local/share/haruka-editor/plugins/` or the paths in
+`.so` from `bin/backends/`, `bin/plugins/`, `~/.local/share/HarukaEditor/plugins/` or the paths in
 `HARUKA_EDITOR_BACKEND` / `HARUKA_EDITOR_PLUGINS` runs that code with your permissions. That is
 by design and not a vulnerability. Only install plugins you trust. A way to make the editor load a
 library **without** the user placing it in one of those locations would be a vulnerability.

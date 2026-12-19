@@ -27,6 +27,13 @@ done
 # donde el paquete no lo pone.
 if [ "$RPM" = "1" ]; then LAYOUT=system; else LAYOUT=portable; fi
 
+# Falla ANTES de compilar (que son varios minutos), no después: sin estas dos herramientas
+# no hay .rpm, y el error de cpack al final se confunde con un fallo de compilación.
+if [ "$RPM" = "1" ]; then
+    command -v cpack    >/dev/null || { echo "✗ falta cpack (viene con cmake)"; exit 1; }
+    command -v rpmbuild >/dev/null || { echo "✗ falta rpmbuild (Fedora: sudo dnf install rpm-build; Debian/Ubuntu: sudo apt install rpm)"; exit 1; }
+fi
+
 if [ "$CLEAN" = "1" ]; then rm -rf "$HERE/build" "$HERE/dist" "$HERE/packages"; fi
 
 # Selección del motor: 'remote' lo fuerza a GitHub; ENGINE=ruta usa un local concreto; por
@@ -93,13 +100,20 @@ if [ "$RELEASE" = "1" ] && [ "$RPM" = "0" ]; then
 fi
 
 if [ "$RPM" = "1" ]; then
-    command -v rpmbuild >/dev/null || { echo "✗ falta rpmbuild (sudo dnf install rpm-build)"; exit 1; }
     echo "==> Empaquetando .rpm"
     # -B packages/, NO dist/: cpack deja ahí su staging (_CPack_Packages) además del paquete,
     # y dist/ es el layout portable que se copia tal cual — no debe llevar dentro un .rpm.
-    ( cd "$HERE/build" && cpack -G RPM -B "$HERE/packages" )
-    echo "==> RPM en: $(ls -1 "$HERE"/packages/*.rpm 2>/dev/null | tail -1)"
-    echo "    Instalar:    sudo dnf install $HERE/packages/*.rpm"
-    echo "    Desinstalar: sudo dnf remove haruka-editor"
+    if ! ( cd "$HERE/build" && cpack -G RPM -B "$HERE/packages" ); then
+        echo "✗ cpack no pudo generar el .rpm (mira el error de arriba)" >&2
+        exit 1
+    fi
+    RPM_FILE="$(ls -1t "$HERE"/packages/*.rpm 2>/dev/null | head -1)"
+    if [ -z "$RPM_FILE" ]; then
+        echo "✗ cpack terminó sin dejar ningún .rpm en $HERE/packages" >&2
+        exit 1
+    fi
+    echo "==> RPM en: $RPM_FILE"
+    echo "    Instalar:    sudo dnf install \"$RPM_FILE\""
+    echo "    Desinstalar: sudo dnf remove HarukaEditor"
 fi
 echo "==> Done."

@@ -28,7 +28,7 @@ std::vector<std::string> candidateRoots() {
     // Elección persistida del usuario. Se lee con tolerancia: un config a medio escribir
     // no debe impedir arrancar el editor, solo pasa al siguiente candidato.
     fs::path cfg;   // ~/.config | %APPDATA%
-    if (const fs::path dir = editor_os::userConfigDir(); !dir.empty()) cfg = dir / "haruka-editor" / "engine.json";
+    if (const fs::path dir = editor_os::userConfigDir(); !dir.empty()) cfg = dir / "HarukaEditor" / "engine.json";
     if (!cfg.empty()) {
         std::ifstream in(cfg);
         if (in) {

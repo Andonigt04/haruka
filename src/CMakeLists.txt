@@ -19,7 +19,7 @@ target_compile_definitions(HarukaEditor PRIVATE
     # Where the INSTALLED editor looks for an engine SDK (another package, a link or the user puts it there). Absolute
     # and fixed at configure time, not derived from the executable: counting "../.." from the binary breaks as soon as
     # the libdir changes (lib vs lib64).
-    HARUKA_EDITOR_ENGINE_DIR="${CMAKE_INSTALL_FULL_DATADIR}/haruka-editor/engine"
+    HARUKA_EDITOR_ENGINE_DIR="${CMAKE_INSTALL_FULL_DATADIR}/HarukaEditor/engine"
 )
 if(HARUKA_EDITOR_BACKEND_HARUKA)
     # The engine it was built with: LAST resort of EngineSdk's search (src/engine_sdk.h), so the development build still

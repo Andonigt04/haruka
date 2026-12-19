@@ -6,6 +6,6 @@
 # Se hace `exec` sobre el binario real, así que /proc/self/exe -> @PRIVATE_DIR@/@EXE_NAME@
 # y los assets se resuelven solos. El motor para compilar proyectos NO se fija aquí: lo
 # resuelve el editor en runtime (ver src/engine_sdk.h). Para forzar uno concreto:
-#     HARUKA_ENGINE_ROOT=/ruta/al/motor haruka-editor
+#     HARUKA_ENGINE_ROOT=/ruta/al/motor HarukaEditor
 set -euo pipefail
 exec "@PRIVATE_DIR@/@EXE_NAME@" "$@"

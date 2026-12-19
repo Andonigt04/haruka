@@ -60,10 +60,10 @@ EditorApplication::~EditorApplication() {
 
 void EditorApplication::init() {
     // ===== SDL3 & GLAD Setup =====
-    // The window's app id (Wayland `app_id`, X11 class) MUST be the desktop entry's name (packaging/haruka-editor.desktop):
+    // The window's app id (Wayland `app_id`, X11 class) MUST be the desktop entry's name (packaging/HarukaEditor.desktop):
     // that is how the taskbar puts the window on its pinned icon. Without it SDL uses the executable's name
     // (`HarukaEditor` in the installed package) and the window shows up as another application, next to the pin.
-    SDL_SetAppMetadata("Haruka Editor", nullptr, "haruka-editor");
+    SDL_SetAppMetadata("Haruka Editor", nullptr, "HarukaEditor");
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         throw std::runtime_error("Failed to initialize SDL3");
     }
@@ -105,7 +105,7 @@ void EditorApplication::init() {
     static std::string iniPath;
     {
         std::filesystem::path dir = editor_os::userConfigDir();   // ~/.config | %APPDATA%
-        if (!dir.empty()) dir /= "haruka-editor";
+        if (!dir.empty()) dir /= "HarukaEditor";
         if (!dir.empty()) {
             std::error_code ec;
             std::filesystem::create_directories(dir, ec);

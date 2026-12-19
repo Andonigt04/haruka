@@ -48,7 +48,7 @@ std::vector<std::string> PluginManager::defaultSearchDirs(const std::string& eng
     if (const std::string d = exeDir(); !d.empty()) dirs.push_back((fs::path(d) / "plugins").string());
 
     if (const fs::path data = editor_os::userDataDir(); !data.empty())   // ~/.local/share | %LOCALAPPDATA%
-        dirs.push_back((data / "haruka-editor" / "plugins").string());
+        dirs.push_back((data / "HarukaEditor" / "plugins").string());
 
     if (!enginePluginsDir.empty()) dirs.push_back(enginePluginsDir);
     return dirs;

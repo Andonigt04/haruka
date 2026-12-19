@@ -16,7 +16,7 @@
  *
  * Orden de búsqueda (primero que exista gana), ver EngineSdk::searchPathsDescription():
  *   1. $HARUKA_ENGINE_ROOT                      — override por lanzamiento (CI, varios motores)
- *   2. ~/.config/haruka-editor/engine.json      — elección del usuario, campo "root"
+ *   2. ~/.config/HarukaEditor/engine.json      — elección del usuario, campo "root"
  *   3. HARUKA_EDITOR_ENGINE_DIR                 — SDK instalado por paquete (/usr/share/...)
  *   4. <dir del ejecutable>/engine, ../engine   — layout portable (zip descomprimido)
  *   5. HARUKA_ENGINE_ROOT                       — ruta de compilación (solo build de dev)

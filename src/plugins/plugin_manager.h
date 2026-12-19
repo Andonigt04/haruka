@@ -52,7 +52,7 @@ public:
 
     /// Directorios por defecto, en orden (el primero que trae un nombre de plugin gana):
     ///   $HARUKA_EDITOR_PLUGINS (separados por ':'), <dir del exe>/plugins,
-    ///   $XDG_DATA_HOME/haruka-editor/plugins (~/.local/share/...), y el del motor si lo declara.
+    ///   $XDG_DATA_HOME/HarukaEditor/plugins (~/.local/share/...), y el del motor si lo declara.
     static std::vector<std::string> defaultSearchDirs(const std::string& enginePluginsDir);
 
     /// Carga los `.so` de esos directorios que aún no estén cargados. Los que fallaron antes se
